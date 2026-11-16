@@ -284,6 +284,7 @@ class Audio:
         return (row.get('client'), p.get('application.process.id'), p.get('object.serial'), p.get('media.name'))
 
     def apply_focus(self):
+        changed = False
         top = max((PRIORITIES[f['kind']] for f in self.focus.values()), default=0)
         for row in self.state.get('sink-inputs', []):
             key = str(row['index'])
@@ -295,19 +296,21 @@ class Audio:
                 before = volume(row)
                 applied = min(before, 20)
                 self.backend.run('set-sink-input-volume', row['index'], str(applied)+'%')
+                changed = True
                 self.ducked[key] = dict(identity=self.fingerprint(row), before=before, applied=applied)
             elif not lower and saved:
                 # External edits are respected; never overwrite a user's new level.
                 if abs(volume(row)-saved['applied']) <= 1:
                     self.backend.run('set-sink-input-volume', row['index'], str(min(100, saved['before']))+'%')
+                    changed = True
                 self.ducked.pop(key)
         active = {str(s['index']) for s in self.state.get('sink-inputs', [])}
         self.ducked = {k:v for k,v in self.ducked.items() if k in active}
+        return changed
 
     def refresh(self):
         self.state = self.backend.snapshot()
         self.state['sources'] = [s for s in self.state['sources'] if not is_monitor(s)]
-        devices = tuple((r['name'], r.get('state')) for r in self.state['sinks']) + tuple((r['name'],) for r in self.state['sources'])
         # Only topology changes trigger automatic routing; meter/volume events do not.
         topology = tuple(r['name'] for r in self.state['sinks']) + ('|',) + tuple(r['name'] for r in self.state['sources'])
         if topology != self.last_devices and self.config['automatic'] and not self.suspended and not self.call_active():
@@ -326,17 +329,19 @@ class Audio:
                 if chosen and chosen['name'] != self.state.get('default-'+kind):
                     try: self.select(kind, chosen['name'], manual=False)
                     except AudioError as e: self.state['routeError'] = str(e)
+        levels_changed = False
         for row in self.state['sink-inputs']:
             identity = (row['index'], self.fingerprint(row))
             if self.initialized and identity not in self.seen_streams:
                 self.backend.run('set-sink-input-volume', row['index'], str(self.config['categories'][category(row)])+'%')
+                levels_changed = True
         self.seen_streams = {(r['index'], self.fingerprint(r)) for r in self.state['sink-inputs']}
         self.initialized = True
         # Read effective levels before conditional focus restoration.
-        self.state.update(self.backend.snapshot())
-        self.state['sources'] = [s for s in self.state['sources'] if not is_monitor(s)]
-        self.apply_focus()
-        self.state.update(self.backend.snapshot())
+        if levels_changed:
+            self.state.update(self.backend.snapshot())
+        if self.apply_focus():
+            self.state.update(self.backend.snapshot())
         self.state['sources'] = [s for s in self.state['sources'] if not is_monitor(s)]
         for key in ('sinks','sources','sink-inputs','source-outputs'):
             for row in self.state[key]:

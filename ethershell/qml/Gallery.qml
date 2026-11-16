@@ -19,6 +19,7 @@ ColumnLayout {
     property int selected: -1
     property real zoom: 1
     property var entries: screenshotsOnly ? Media.images.filter(a => a.screenshot) : Media.images
+    Connections {target: Media;function onImagesChanged(){gallery.selected=-1}}
     onSelectedChanged: {zoom=1;viewer.contentX=0;viewer.contentY=0}
     onScreenshotsOnlyChanged: selected=-1
     spacing: 10
@@ -28,7 +29,15 @@ ColumnLayout {
         GalleryAction {Layout.fillWidth: true;text: "Wszystkie";checkable: true;checked: !gallery.screenshotsOnly;onClicked: gallery.screenshotsOnly=false}
         GalleryAction {Layout.fillWidth: true;text: "Zrzuty";checkable: true;checked: gallery.screenshotsOnly;onClicked: gallery.screenshotsOnly=true}
         GalleryAction {Layout.fillWidth: true;text: "Odśwież";onClicked: {gallery.selected=-1;Media.scan()}}
+        GalleryAction {visible: Media.galleryBusy;text: "Anuluj";onClicked: Media.cancelScan()}
     }
+    RowLayout {
+        visible: Media.galleryBusy
+        BusyIndicator {running: Media.galleryBusy;implicitWidth: 28;implicitHeight: 28}
+        Label {text: "Wczytywanie obrazów…";color: gallery.muted}
+    }
+    Label {visible: !Media.galleryBusy && !!Media.galleryError;text: Media.galleryError;color: gallery.muted;wrapMode: Text.WordWrap;Layout.fillWidth: true}
+    Label {visible: !Media.galleryBusy && Media.galleryLimited;text: "Duża biblioteka — wyświetlono do 2000 obrazów.";color: gallery.muted;wrapMode: Text.WordWrap;Layout.fillWidth: true}
     Label {visible: gallery.selected<0;text: "Folder Obrazy · "+gallery.entries.length+" plików";color: gallery.muted;font.pixelSize: 12}
     GridView {
         id: grid
@@ -43,7 +52,7 @@ ColumnLayout {
             Label {anchors.bottom: parent.bottom;width: parent.width;padding: 4;text: modelData.name;textFormat: Text.PlainText;elide: Text.ElideMiddle;color: gallery.ink;font.pixelSize: 10}
             MouseArea {anchors.fill: parent;onClicked: gallery.selected=index}
         }
-        Label {anchors.centerIn: parent;visible: gallery.entries.length===0;width: parent.width;text: "Brak obrazów.\nPower + ciszej zapisuje zrzut w Obrazy/Screenshots.";wrapMode: Text.WordWrap;horizontalAlignment: Text.AlignHCenter;color: gallery.muted}
+        Label {anchors.centerIn: parent;visible: gallery.entries.length===0 && !Media.galleryBusy && !Media.galleryError;width: parent.width;text: "Brak obrazów.\nPower + ciszej zapisuje zrzut w Obrazy/Screenshots.";wrapMode: Text.WordWrap;horizontalAlignment: Text.AlignHCenter;color: gallery.muted}
     }
     ColumnLayout {
         Layout.fillWidth: true;Layout.fillHeight: true;visible: gallery.selected>=0

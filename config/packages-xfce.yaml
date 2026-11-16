@@ -22,7 +22,6 @@ actions:
       - libegl-mesa0
       - libgles2
       - x11-utils
-      - onboard
       - xfce4-appfinder
       - xfce4-power-manager
       - wmctrl

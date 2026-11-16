@@ -3,6 +3,7 @@
 #include "sms.h"
 #include "settings.h"
 #include "speech.h"
+#include "readaloud.h"
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QProcess>
@@ -53,5 +54,5 @@ private:
  void notify(const QVariantMap &message);void publishUnread();
  Repository m_repo;ISmsTransport *m_transport;SmsSettings *m_settings;Speech *m_speech;
  QString m_number,m_draft,m_search,m_messageSearch,m_error,m_proposal,m_original,m_aiNumber;
- int m_offset=0;bool m_visible=false;QNetworkAccessManager m_network;QNetworkReply *m_reply=nullptr;QProcess m_tts,m_playback;QByteArray m_voice;QMap<uint,QString> m_notifications;
+ int m_offset=0;bool m_visible=false;QNetworkAccessManager m_network;QNetworkReply *m_reply=nullptr;ReadAloud m_readAloud;QMap<uint,QString> m_notifications;
 };

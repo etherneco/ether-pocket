@@ -1,15 +1,14 @@
 #include "media.h"
+#include "x11eventpump.h"
 #include <QGuiApplication>
 #include <QScreen>
 #include <QPixmap>
 #include <QPainter>
 #include <QStandardPaths>
-#include <QDirIterator>
-#include <QImageReader>
+#include <QDir>
 #include <QSaveFile>
 #include <QDateTime>
 #include <QUuid>
-#include <QUrl>
 #include <QProcess>
 #include <QSocketNotifier>
 #include <QDBusConnection>
@@ -22,7 +21,6 @@
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QDebug>
-#include <algorithm>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/XKBlib.h>
@@ -38,17 +36,21 @@ static QDBusMessage powerProperty(const QString &method) {
 }
 
 Media::Media(QObject *parent):QObject(parent) {
+    connect(&m_gallery, &GalleryIndex::imagesChanged, this, &Media::imagesChanged);
+    connect(&m_gallery, &GalleryIndex::stateChanged, this, &Media::galleryStateChanged);
     // Nested development never grabs host side buttons or inhibits host power.
     if(qEnvironmentVariableIntValue("ETHERSHELL_DEVELOPMENT")==1){QTimer::singleShot(0,this,&Media::scan);return;}
     auto *d=XOpenDisplay(nullptr);m_display=d;
     if(d){
+        int dpmsEvent, dpmsError;
+        m_dpmsAvailable = DPMSQueryExtension(d, &dpmsEvent, &dpmsError);
         // This downstream command-mode DSI panel can remain black after a
         // successful DPMS resume. Keep it powered and use X11's black saver
         // when the device launcher explicitly selects the workaround.
         m_softBlank=qEnvironmentVariableIntValue("ETHERSHELL_SOFT_BLANK")==1;
         if(m_softBlank){
             CARD16 level=DPMSModeOn;BOOL enabled=False;
-            m_restoreDpms=DPMSInfo(d,&level,&enabled)&&enabled;
+            m_restoreDpms=m_dpmsAvailable&&DPMSInfo(d,&level,&enabled)&&enabled;
             if(enabled){DPMSForceLevel(d,DPMSModeOn);DPMSDisable(d);}
             XResetScreenSaver(d);
             // The built-in Xorg saver also calls xf86SaveScreen and powers
@@ -69,26 +71,19 @@ Media::Media(QObject *parent):QObject(parent) {
             qInfo()<<"Power policy: software blank; panel DPMS disabled";
         }
         int event,error,major=2,minor=2;
-        if(XScreenSaverQueryExtension(d,&m_saverEvent,&error))
+        const bool saverAvailable = XScreenSaverQueryExtension(d,&m_saverEvent,&error);
+        if(saverAvailable)
             XScreenSaverSelectInput(d,DefaultRootWindow(d),ScreenSaverNotifyMask);
-        m_screenOff=screenOff();
+        m_screenOff=queryScreenOff();
         m_dpmsOff=m_screenOff;
-        // Physical input can wake DPMS before XI2 reaches us. XScreenSaver
-        // notifications alone do not reliably report DPMS-only blanking.
-        // Keep the pre-input state and a short record of the wake transition.
-        m_displayPoll.setInterval(100);
-        connect(&m_displayPoll,&QTimer::timeout,this,[this,d]{
-            const bool off=screenOff();
-            if(m_dpmsOff&&!off)m_screenWake.start();
-            const bool changed=m_dpmsOff!=off;m_dpmsOff=off;if(changed)emit powerStateChanged();
-            syncBlankWindow(off);
-            // DPMSInfo/XScreenSaverQueryInfo are synchronous Xlib calls.
-            // They can read key events into Xlib's queue while waiting for a
-            // reply, leaving the socket empty and QSocketNotifier silent.
-            // Dispatch those events now instead of waiting for another key.
-            const int queued=XEventsQueued(d,QueuedAlready);
-            if(queued)qInfo()<<"Display poll: dispatching buffered X11 events"<<queued;
-            events();
+        // Soft blanking reports state through XScreenSaver events. Keep a slow
+        // watchdog for missed state/cover updates, with the original DPMS
+        // cadence on servers where native power transitions still need polling.
+        m_displayPoll.setInterval(m_softBlank && saverAvailable ? 1000 : 100);
+        connect(&m_displayPoll,&QTimer::timeout,this,[this]{
+            const bool wasOff = m_screenOff;
+            refreshScreenState();
+            if (wasOff && m_screenOff) syncBlankWindow(true);
         });
         m_displayPoll.start();
         if(XQueryExtension(d,"XInputExtension",&m_opcode,&event,&error)&&XIQueryVersion(d,&major,&minor)==Success){
@@ -104,9 +99,8 @@ Media::Media(QObject *parent):QObject(parent) {
             Bool detectable=False;XkbSetDetectableAutoRepeat(d,True,&detectable);
             for(int key:{m_up,m_down})if(key)XGrabKey(d,key,AnyModifier,DefaultRootWindow(d),False,GrabModeAsync,GrabModeAsync);
             XSync(d,False);XSetErrorHandler(oldHandler);
-            auto *notifier=new QSocketNotifier(ConnectionNumber(d),QSocketNotifier::Read,this);
-            connect(notifier,&QSocketNotifier::activated,this,[this]{events();});
         } else emit failed("Brak obsługi bocznych przycisków w XInput2.");
+        m_x11Pump = std::make_unique<X11EventPump>(d, [this] { events(); });
     }
     // Temporarily stop XFCE opening its power dialog during the chord.
     // Restore the exact previous action when EtherShell exits normally.
@@ -129,6 +123,8 @@ Media::Media(QObject *parent):QObject(parent) {
     QTimer::singleShot(0,this,&Media::scan);
 }
 Media::~Media(){
+    m_displayPoll.stop();
+    m_x11Pump.reset();
     if(m_oldPowerAction.isValid()){auto set=powerProperty("SetProperty");set<<QVariant::fromValue(QDBusVariant(m_oldPowerAction));QDBusConnection::sessionBus().call(set);}
     if(m_display){
         auto *d=static_cast<Display*>(m_display);
@@ -144,9 +140,8 @@ void Media::events(){
         if(m_saverEvent&&e.type==m_saverEvent+ScreenSaverNotify){
             const auto *saver=reinterpret_cast<XScreenSaverNotifyEvent*>(&e);
             const bool off=saver->state==ScreenSaverOn||saver->state==ScreenSaverCycle;
-            if(m_screenOff&&!off)m_screenWake.start();
-            const bool changed=m_screenOff!=off;m_screenOff=off;if(changed)emit powerStateChanged();
-            syncBlankWindow(off);
+            if (m_softBlank) updateScreenState(off);
+            else refreshScreenState();
             continue;
         }
         if(e.type==KeyPress||e.type==KeyRelease){button(e.xkey.keycode,e.type==KeyPress);continue;}
@@ -159,14 +154,36 @@ void Media::events(){
     }
 }
 bool Media::screenOff() const {
+    return m_screenOff;
+}
+QVariantMap Media::x11Status() const {
+    return {{"pollIntervalMs", m_displayPoll.interval()},
+            {"displayQueries", QVariant::fromValue(m_displayQueries)},
+            {"audioBusy", m_audioBusy}, {"pendingVolumeDelta", m_pendingDelta},
+            {"softBlank", m_softBlank}, {"dpmsAvailable", m_dpmsAvailable}};
+}
+bool Media::queryScreenOff() {
     auto *d=static_cast<Display*>(m_display);
     if(!d)return false;
+    ++m_displayQueries;
     CARD16 level=DPMSModeOn;BOOL enabled=False;
-    const bool dpmsOff=DPMSInfo(d,&level,&enabled)&&enabled&&level!=DPMSModeOn;
-    auto *info=XScreenSaverAllocInfo();
-    const bool blank=info&&XScreenSaverQueryInfo(d,DefaultRootWindow(d),info)&&info->state==ScreenSaverOn;
-    if(info)XFree(info);
+    const bool dpmsOff=m_dpmsAvailable&&DPMSInfo(d,&level,&enabled)&&enabled&&level!=DPMSModeOn;
+    XScreenSaverInfo info{};
+    const bool blank=XScreenSaverQueryInfo(d,DefaultRootWindow(d),&info)&&
+        (info.state==ScreenSaverOn || info.state==ScreenSaverCycle);
     return dpmsOff||blank;
+}
+void Media::updateScreenState(bool off) {
+    const bool changed = m_screenOff != off;
+    if (m_screenOff && !off) m_screenWake.start();
+    m_screenOff = m_dpmsOff = off;
+    if (changed) {
+        syncBlankWindow(off);
+        emit powerStateChanged();
+    }
+}
+void Media::refreshScreenState() {
+    updateScreenState(queryScreenOff());
 }
 void Media::syncBlankWindow(bool off){
     if(!m_blankWindow)return;
@@ -197,7 +214,8 @@ void Media::setScreenBlank(bool blank){
     if(m_softBlank){if(blank)XForceScreenSaver(d,ScreenSaverActive);else XResetScreenSaver(d);}
     else if(blank)DPMSForceLevel(d,DPMSModeOff);
     else{XResetScreenSaver(d);DPMSForceLevel(d,DPMSModeOn);}
-    m_dpmsOff=blank;syncBlankWindow(blank);XFlush(d);emit powerStateChanged();
+    XFlush(d);
+    refreshScreenState();
 }
 void Media::button(int key,bool down){
     bool *held=key==m_up?&m_upHeld:key==m_down?&m_downHeld:key==m_power?&m_powerHeld:nullptr;
@@ -207,7 +225,7 @@ void Media::button(int key,bool down){
     if(down){
         // Xorg may already have unblanked for this key before delivering XI2.
         // Remember that this press woke the screen, including idle DPMS blanking.
-        if(key==m_power){m_wakePress=m_dpmsOff||m_screenOff||screenOff()||(m_screenWake.isValid()&&m_screenWake.elapsed()<500);m_longPress=false;m_powerHold.start();}
+        if(key==m_power){m_wakePress=m_dpmsOff||m_screenOff||queryScreenOff()||(m_screenWake.isValid()&&m_screenWake.elapsed()<500);m_longPress=false;m_powerHold.start();}
         if(key==m_power)qInfo()<<"Power press: cachedOff"<<m_dpmsOff<<"saverOff"<<m_screenOff<<"wake"<<m_wakePress;
         if(m_powerHeld&&m_downHeld&&!m_combo){m_combo=true;m_powerHold.stop();m_defer.stop();m_repeat.stop();screenshot();}
         else if(key!=m_power&&!m_combo&&!m_powerHeld){m_defer.start();}
@@ -280,14 +298,7 @@ void Media::toggleMute(){audioCommand({"set-sink-mute","@DEFAULT_SINK@","toggle"
 void Media::scan(){
     const auto pictures=QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
     if(pictures.isEmpty())return;
-    QDir().mkpath(pictures+"/Screenshots");
-    QFileInfoList files;QDirIterator it(pictures,QDir::Files|QDir::Readable,QDirIterator::Subdirectories);
-    const auto formats=QImageReader::supportedImageFormats();
-    while(it.hasNext()){it.next();if(formats.contains(it.fileInfo().suffix().toLower().toLatin1()))files<<it.fileInfo();}
-    std::sort(files.begin(),files.end(),[](const QFileInfo &a,const QFileInfo &b){return a.lastModified()>b.lastModified();});
-    m_images.clear();
-    for(const auto &file:files)m_images<<QVariantMap{{"name",file.fileName()},{"url",QUrl::fromLocalFile(file.absoluteFilePath())},{"path",file.absoluteFilePath()},{"date",file.lastModified().toString("dd.MM.yyyy HH:mm")},{"screenshot",file.absoluteFilePath().startsWith(pictures+"/Screenshots/")}};
-    emit imagesChanged();
+    m_gallery.scan(pictures);
 }
 void Media::screenshot(){
     if(m_saving)return;m_saving=true;

@@ -26,15 +26,10 @@ Controller::Controller(ISmsTransport *transport,SmsSettings *settings,Speech *sp
  });
  connect(speech,&Speech::transcribed,this,[this](const QString &text){setDraft(m_draft.isEmpty()?text:m_draft+" "+text);});
  auto bus=QDBusConnection::sessionBus();bus.connect("org.freedesktop.Notifications","/org/freedesktop/Notifications","org.freedesktop.Notifications","ActionInvoked",this,SLOT(notificationAction(uint,QString)));
- connect(&m_tts,&QProcess::readyReadStandardOutput,this,[this]{auto data=m_tts.readAllStandardOutput();if(m_voice.size()+data.size()<16000000)m_voice+=data;else m_tts.kill();});
- connect(&m_tts,&QProcess::readyReadStandardError,this,[this]{m_tts.readAllStandardError();});
- connect(&m_tts,&QProcess::finished,this,[this](int code,QProcess::ExitStatus){
-  if(code!=0||m_voice.isEmpty()){m_error="Speech synthesis failed or was stopped";emit changed();return;}
-  QStringList args={"--file-format=wav"};auto device=m_settings->values().value("outputDevice").toString();if(!device.isEmpty())args<<"--device="+device;
-  m_playback.start("paplay",args);if(m_playback.waitForStarted(500)){m_playback.write(m_voice);m_playback.closeWriteChannel();}m_voice.clear();
+ connect(&m_readAloud, &ReadAloud::failed, this, [this](const QString &message) {
+  m_error = message;
+  emit changed();
  });
- connect(&m_tts,&QProcess::errorOccurred,this,[this](QProcess::ProcessError){m_error="Install eSpeak NG to read messages aloud";emit changed();});
- connect(&m_playback,&QProcess::errorOccurred,this,[this](QProcess::ProcessError){m_error="Audio playback failed; check the output device";emit changed();});
  QTimer::singleShot(0,this,&Controller::publishUnread);
 }
 void Controller::open(const QString &number){
@@ -73,9 +68,13 @@ void Controller::correct(const QString &mode){
 }
 void Controller::reject(){if(m_reply){m_reply->disconnect(this);m_reply->abort();m_reply->deleteLater();m_reply=nullptr;}m_proposal.clear();emit proposalChanged();}
 void Controller::accept(){if(m_draft==m_original&&m_number==m_aiNumber&&!m_proposal.isEmpty())setDraft(m_proposal);else{m_error="Draft changed; request a new suggestion";emit changed();}reject();}
-void Controller::speak(const QString &text){if(!m_settings->values().value("ttsEnabled").toBool()||text.isEmpty()||m_tts.state()!=QProcess::NotRunning||m_playback.state()!=QProcess::NotRunning)return;
- m_voice.clear();const auto v=m_settings->values();m_tts.start("espeak-ng",{"--stdout","-v",v.value("ttsVoice").toString(),"-s",v.value("ttsRate").toString(),"--stdin"});if(m_tts.waitForStarted(500)){m_tts.write(text.left(6000).toUtf8());m_tts.closeWriteChannel();}}
-void Controller::stopPlayback(){m_tts.kill();m_playback.kill();m_voice.clear();}
+void Controller::speak(const QString &text) {
+ const auto settings = m_settings->values();
+ if (!settings.value("ttsEnabled").toBool()) return;
+ m_readAloud.start(text, settings.value("ttsVoice").toString(),
+                   settings.value("ttsRate").toInt(), settings.value("outputDevice").toString());
+}
+void Controller::stopPlayback() { m_readAloud.stop(); }
 void Controller::keyboard(){QGuiApplication::inputMethod()->show();}
 void Controller::notify(const QVariantMap &m){
  auto v=m_settings->values();if(!v.value("notifications").toBool())return;auto mode=v.value("preview").toString();

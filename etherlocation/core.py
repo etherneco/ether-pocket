@@ -21,7 +21,7 @@ def number(value,low,high):
 def position(data,now=None):
     now=time.time() if now is None else now
     p={k:number(data[k],a,b) for k,a,b in [('latitude',-90,90),('longitude',-180,180),('accuracy',0.01,10000000),('timestamp',1,now+5)]}
-    if data.get('provider') not in ('qualcomm-loc','gpsd','geoclue','manual'):raise Rejected('Unknown provider')
+    if data.get('provider') not in ('qualcomm-loc','gpsd','geoclue','wifi','cellular','manual'):raise Rejected('Unknown provider')
     p.update(provider=data['provider'],kind='manual' if data['provider']=='manual' else 'live',fixType=str(data.get('fixType','unknown'))[:40])
     for k,a,b in [('altitude',-20000,100000),('verticalAccuracy',0,10000000),('speed',0,10000),('heading',0,360),('satellitesUsed',0,256)]:
         if k in data:p[k]=number(data[k],a,b)

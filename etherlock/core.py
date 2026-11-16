@@ -29,7 +29,14 @@ def policy(current, patch, validated=False):
 
 
 def fingerprints(paths=FILES):
-    return {p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest() for p in paths}
+    result = {}
+    for path in paths:
+        digest = hashlib.sha256()
+        with pathlib.Path(path).open('rb') as source:
+            for block in iter(lambda: source.read(1024 * 1024), b''):
+                digest.update(block)
+        result[path] = digest.hexdigest()
+    return result
 
 
 def validation(path='/etc/etherlock/validation.json'):

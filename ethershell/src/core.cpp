@@ -18,6 +18,7 @@
 #include <QProcessEnvironment>
 #include <QDateTime>
 #include <QRegularExpression>
+#include "statusparsing.h"
 #include <QScreen>
 #include <QWindow>
 #include <QPainter>
@@ -79,14 +80,6 @@ Core::Core(QObject *parent):QObject(parent) {
         auto *watch=new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(get,1500),this);
         connect(watch,&QDBusPendingCallWatcher::finished,this,[this,watch]{QDBusPendingReply<QDBusObjectPath> reply=*watch;if(!reply.isError())m_brightnessSession=reply.value().path();watch->deleteLater();readTelemetry();});
     }
-    if(qEnvironmentVariableIntValue("ETHERSHELL_DEVELOPMENT")!=1){
-    auto get=QDBusMessage::createMethodCall("org.onboard.Onboard","/org/onboard/Onboard/Keyboard","org.freedesktop.DBus.Properties","Get");get<<"org.onboard.Onboard.Keyboard"<<"Visible";
-    auto *watch=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(get,1500),this);
-    connect(watch,&QDBusPendingCallWatcher::finished,this,[this,watch]{const auto reply=watch->reply();watch->deleteLater();
-    if(reply.type()==QDBusMessage::ReplyMessage&&!reply.arguments().isEmpty()&&qvariant_cast<QDBusVariant>(reply.arguments().first()).variant().toBool()){
-        m_restoreOnboard=true;auto hide=QDBusMessage::createMethodCall("org.onboard.Onboard","/org/onboard/Onboard/Keyboard","org.onboard.Onboard.Keyboard","Hide");QDBusConnection::sessionBus().asyncCall(hide,1500);
-    }});
-    }
     m_config=qEnvironmentVariable("ETHERSHELL_CONFIG_DIR",QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)+"/ethershell")+"/preferences.json";
     m_preferences={{"powerBrightnessBattery",-1},{"powerBrightnessExternal",-1},{"schema",1},{"homeLocked",false},{"dark",false},{"scale",1.0},{"keyboardScale",1.0},{"layout","EN"},{"favorites",QStringList()},{"accent","#087cff"},{"airDark",true},
         {"themeMode","light"},{"transparency",.94},{"wallpaper",""},{"animations",true},{"highContrast",false},{"lowPower",false},{"dockAutoHide",false},{"sidebarPinned",false},{"previews",true},{"fontScale",1.0},{"terminalFontSize",12},{"gestures",true},{"edgeBack",true},{"autoKeyboard",true},{"dockOrder",QStringList{"home","apps","tasks","keyboard","touchpad","settings"}}};
@@ -96,6 +89,8 @@ Core::Core(QObject *parent):QObject(parent) {
     if(doc.isObject() && doc.object().value("schema").toInt()==1) {
         const auto obj=doc.object().toVariantMap();
         for(auto it=obj.begin();it!=obj.end();++it) if(m_preferences.contains(it.key()))m_preferences[it.key()]=it.value();
+        // Older saved configurations can contain null; QML expects an array.
+        m_preferences["favorites"]=m_preferences["favorites"].toStringList();
         m_preferences["scale"]=qBound(0.8,m_preferences["scale"].toDouble(),1.5);
         m_preferences["keyboardScale"]=qBound(.85,m_preferences["keyboardScale"].toDouble(),1.2);
         m_preferences["fontScale"]=qBound(.8,m_preferences["fontScale"].toDouble(),1.5);
@@ -154,7 +149,7 @@ void Core::accessibleFocus(const QDBusMessage &message){
     auto *watcher=new QDBusPendingCallWatcher(QDBusConnection(m_accessibilityBus).asyncCall(call,500),this);
     connect(watcher,&QDBusPendingCallWatcher::finished,this,[this,watcher,revision]{QDBusPendingReply<QStringList> reply=*watcher;if(revision==m_focusRevision&&!QGuiApplication::focusWindow()&&!reply.isError())emit textInputFocus(reply.value().contains("org.a11y.atspi.EditableText"));watcher->deleteLater();});
 }
-Core::~Core(){if(m_restoreOnboard){auto show=QDBusMessage::createMethodCall("org.onboard.Onboard","/org/onboard/Onboard/Keyboard","org.onboard.Onboard.Keyboard","Show");QDBusConnection::sessionBus().call(show,QDBus::Block,500);}if(m_display){auto*d=static_cast<Display*>(m_display);if(m_injectionCode&&!m_originalMapping.isEmpty())XChangeKeyboardMapping(d,m_injectionCode,m_mappingWidth,m_originalMapping.data(),1);if(m_typing){XkbLockModifiers(d,XkbUseCoreKbd,0xff,m_previousLocked);XkbLatchModifiers(d,XkbUseCoreKbd,0xff,m_previousLatched);}XCloseDisplay(d);}if(!m_mappingJournal.isEmpty())QFile::remove(m_mappingJournal);}
+Core::~Core(){if(m_display){auto*d=static_cast<Display*>(m_display);if(m_injectionCode&&!m_originalMapping.isEmpty())XChangeKeyboardMapping(d,m_injectionCode,m_mappingWidth,m_originalMapping.data(),1);if(m_typing){XkbLockModifiers(d,XkbUseCoreKbd,0xff,m_previousLocked);XkbLatchModifiers(d,XkbUseCoreKbd,0xff,m_previousLatched);}XCloseDisplay(d);}if(!m_mappingJournal.isEmpty())QFile::remove(m_mappingJournal);}
 void Core::status(const QString &s){m_message=s;emit messageChanged();}
 void Core::nativeFrameTheme(bool desktop){if(qEnvironmentVariableIntValue("ETHERSHELL_NATIVE_FRAMES")!=1)return;QString theme="EtherSurface-"+QString(m_preferences["dark"].toBool()?"Dark":"Light")+(desktop?"-Desktop":"-Phone");if(theme==m_nativeFrameTheme)return;m_nativeFrameTheme=theme;run("xfconf-query",{"-c","xfwm4","-p","/general/theme","-s",theme});run("xfconf-query",{"-c","xfwm4","-p","/general/title_font","-s",desktop?"Sans Bold 10":"Sans Bold 13"});}
 void Core::run(const QString &program,const QStringList &args,std::function<void(int,QString)> done,bool report) {
@@ -223,10 +218,55 @@ void Core::launch(const QString &id){for(const auto &v:m_apps){auto a=v.toMap();
 void Core::windowAction(const QString &id,const QString &action){bool ok=false;id.toULongLong(&ok,16);if(!ok)return;if(action=="close")run("wmctrl",{"-ic",id});else if(action=="minimize")run("xdotool",{"windowminimize",id});else run("wmctrl",{"-ia",id});}
 void Core::refresh(){
     if(m_preferences["themeMode"]=="auto"){bool dark=QTime::currentTime().hour()<7||QTime::currentTime().hour()>=19;if(dark!=m_preferences["dark"].toBool())setting("dark",dark);}
-    if(m_refreshing)return;m_refreshing=true;readTelemetry();
-    run("wmctrl",{"-lp"},[this](int,QString s){m_windows.clear();for(const auto &line:s.split('\n')){auto match=QRegularExpression("^(0x[0-9a-fA-F]+)\\s+(-?\\d+)\\s+(\\d+)\\s+\\S+\\s+(.*)$").match(line);if(match.hasMatch()&&match.captured(3).toLongLong()!=QCoreApplication::applicationPid()&&match.captured(2).toInt()>=0)m_windows<<QVariantMap{{"id",match.captured(1)},{"title",match.captured(4)},{"desktop",match.captured(2)}};}emit windowsChanged();m_refreshing=false;},false);
-    run("nmcli",{"-t","--escape","no","-f","IN-USE,SSID,SIGNAL,SECURITY","device","wifi","list","--rescan","no"},[this](int,QString s){m_networks.clear();QSet<QString> seen;for(auto line:s.split('\n')){auto parts=line.split(':');if(parts.size()<4)continue;QString ssid=parts.mid(1,parts.size()-3).join(':');if(ssid.isEmpty()||seen.contains(ssid))continue;seen.insert(ssid);m_networks<<QVariantMap{{"active",parts[0]=="*"},{"ssid",ssid},{"signal",parts[parts.size()-2]},{"security",parts.last()}};}emit networksChanged();},false);
-    run("xrandr",{"--query"},[this](int,QString s){m_displays.clear();for(auto line:s.split('\n')){auto m=QRegularExpression("^(\\S+) (connected|disconnected)(.*)$").match(line);if(m.hasMatch())m_displays<<QVariantMap{{"name",m.captured(1)},{"connected",m.captured(2)=="connected"},{"detail",m.captured(3)}};}emit displaysChanged();},false);
+    readTelemetry();
+    // Each helper can finish independently. A fast window-list response must
+    // not allow another slow network/display query to start in parallel.
+    if (!m_windowsRefreshing) {
+        m_windowsRefreshing = true;
+        run("wmctrl", {"-lp"}, [this](int code, const QString &output) {
+            m_windowsRefreshing = false;
+            if (code) return;
+            const auto windows = ShellStatus::windows(output, QCoreApplication::applicationPid());
+            if (m_windows != windows) {
+                m_windows = windows;
+                emit windowsChanged();
+            }
+        }, false);
+    }
+    if (!m_networksRefreshing) {
+        m_networksRefreshing = true;
+        run("nmcli", {"-t", "--escape", "no", "-f", "IN-USE,SSID,SIGNAL,SECURITY",
+                      "device", "wifi", "list", "--rescan", "no"},
+            [this](int code, const QString &output) {
+                // Radio power is independent of whether an access point is connected.
+                run("nmcli", {"-t", "-f", "WIFI", "general"}, [this](int radioCode, QString radio) {
+                    m_networksRefreshing = false;
+                    const QString state = radioCode ? QString("Unavailable") : radio;
+                    if (m_settingsData.value("wifiRadio").toString() != state) {
+                        m_settingsData["wifiRadio"] = state;
+                        emit settingsDataChanged();
+                    }
+                }, false);
+                if (code) return;
+                const auto networks = ShellStatus::networks(output);
+                if (m_networks != networks) {
+                    m_networks = networks;
+                    emit networksChanged();
+                }
+            }, false);
+    }
+    if (!m_displaysRefreshing) {
+        m_displaysRefreshing = true;
+        run("xrandr", {"--query"}, [this](int code, const QString &output) {
+            m_displaysRefreshing = false;
+            if (code) return;
+            const auto displays = ShellStatus::displays(output);
+            if (m_displays != displays) {
+                m_displays = displays;
+                emit displaysChanged();
+            }
+        }, false);
+    }
 }
 void Core::setPowerState(const QVariantMap &state){
     m_powerState=state;
@@ -258,7 +298,10 @@ void Core::readTelemetry(){
         QString base="/sys/class/backlight/"+device;int maximum=read(base+"/max_brightness").toInt();
         if(maximum>0){t["brightness"]=qRound(100.0*read(base+"/brightness").toInt()/maximum);t["brightnessWritable"]=QFileInfo(base+"/brightness").isWritable()||!m_brightnessSession.isEmpty();t["brightnessPath"]=base;break;}
     }
-    m_telemetry=t;emit telemetryChanged();
+    if (m_telemetry != t) {
+        m_telemetry = t;
+        emit telemetryChanged();
+    }
 }
 void Core::setting(const QString &name,const QVariant &v){if(!m_preferences.contains(name)||name=="schema")return;
     if(name.startsWith("powerBrightness")&&v.toInt()!=-1&&(v.toInt()<1||v.toInt()>100))return;
@@ -423,7 +466,12 @@ void Core::clearNotices(){auto msg=QDBusMessage::createMethodCall("com.etherneco
 void Core::activateNotice(uint id){auto msg=QDBusMessage::createMethodCall("com.etherneco.EtherNotifications1","/com/etherneco/EtherNotifications1","com.etherneco.EtherNotifications1","Command");msg.setArguments({QString("invoke"),id,QString("{\"key\":\"default\"}")});QDBusConnection::sessionBus().asyncCall(msg);}
 void Core::diagnose(const QString &path){QSaveFile f(path);if(f.open(QIODevice::WriteOnly)){QVariantMap data{{"telemetry",m_telemetry},{"displays",m_displays},{"appCount",m_apps.size()},{"windows",m_windows}};f.write(QJsonDocument::fromVariant(data).toJson());f.commit();}}
 
-void Core::updateSmsUnread(int count){m_smsUnread=qBound(0,count,9999);emit smsUnreadChanged();}
+void Core::updateSmsUnread(int count) {
+    count = qBound(0, count, 9999);
+    if (m_smsUnread == count) return;
+    m_smsUnread = count;
+    emit smsUnreadChanged();
+}
 void Core::readSmsUnread(){
  auto message=QDBusMessage::createMethodCall("org.etherneco.EtherSMS","/org/etherneco/EtherSMS","org.etherneco.EtherSMS","GetUnread");
  auto *watch=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message,1000),this);

@@ -81,7 +81,7 @@ class GeoClue:
         obj=self.bus.get_object('org.freedesktop.GeoClue2',self.client)
         props=dbus.Interface(obj,'org.freedesktop.DBus.Properties')
         props.Set('org.freedesktop.GeoClue2.Client','DesktopId','etherlocation-map')
-        props.Set('org.freedesktop.GeoClue2.Client','RequestedAccuracyLevel',dbus.UInt32(4))
+        props.Set('org.freedesktop.GeoClue2.Client','RequestedAccuracyLevel',dbus.UInt32(8))
         self.match=self.bus.add_signal_receiver(self.updated,signal_name='LocationUpdated',dbus_interface='org.freedesktop.GeoClue2.Client',bus_name='org.freedesktop.GeoClue2',path=self.client)
         dbus.Interface(obj,'org.freedesktop.GeoClue2.Client').Start(timeout=3)
         self.active=True;self.started=time.monotonic();self.status('Searching','')

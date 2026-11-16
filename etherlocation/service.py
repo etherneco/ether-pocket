@@ -14,6 +14,7 @@ from core import Rejected,Permissions,History,Geofences,position,select,age,disc
 from identity import caller,foreground
 from gnss import Gnss
 from providers import Gpsd,GeoClue
+from network_provider import NetworkLocation
 from ip_provider import IpProvider,endpoint,disclose_ip
 import threading
 
@@ -39,7 +40,7 @@ class Service(dbus.service.Object):
         super().__init__(self.bus,PATH)
         self.directory=Path.home()/'.local/share/etherlocation';self.directory.mkdir(mode=0o700,parents=True,exist_ok=True)
         os.chmod(self.directory,0o700)
-        self.config=dict(enabled=False,accuracy='balanced',history=False,retention=7,grid=10000,backend='qualcomm-loc',networkAuthorized=False)
+        self.config=dict(enabled=False,accuracy='balanced',history=False,retention=7,grid=10000,backend='qualcomm-loc',networkAuthorized=False,networkBackend='geoclue')
         self.policy=Permissions();self.history=History(self.directory/'history.sqlite');self.fences=Geofences()
         self.last=None;self.live=None;self.manual=None;self.satellites=None;self.state='Disabled';self.error=''
         self.sleeping=False;self.saver=False;self.timer=0;self.test_until=0;self.notice_errors=set()
@@ -71,7 +72,7 @@ class Service(dbus.service.Object):
         if self.config['backend']=='gpsd':return Gpsd(self.on_position,self.on_status,self.on_satellites)
         if self.config['backend']=='geoclue' and self.config['networkAuthorized']:
             return GeoClue(self.system,True,self.on_position,self.on_status,self.on_satellites)
-        return Gnss(self.on_position,self.on_status,self.on_satellites)
+        return Gnss(self.on_position,self.on_status,self.on_satellites,online=self.config.get('networkAuthorized',False))
 
     def admin(self,sender):
         pid,app=caller(self.bus,sender)
@@ -94,16 +95,18 @@ class Service(dbus.service.Object):
         return app,precision
 
     def snapshot(self):
-        return dict(schemaVersion=1,ready=True,config=self.config,fixStatus=self.state,locked=not self.unlocked(),
-            active=self.gnss.active,provider=self.config['backend'] if self.gnss.active else None,
+        selected=select([self.live,getattr(self,'network_live',None)])
+        return dict(schemaVersion=1,ready=True,config=self.config,fixStatus='Fix acquired' if selected else self.state,locked=not self.unlocked(),
+            active=self.gnss.active or bool(getattr(self,'network_adapter',None) and self.network_adapter.active),provider=selected['provider'] if selected else self.config['backend'] if self.gnss.active else None,
             live=bool(select([self.live,getattr(self,'network_live',None)])),accuracy=(select([self.live,getattr(self,'network_live',None)]) or {}).get('accuracy'),
             lastUpdate=self.last['timestamp'] if self.last else None,
             activeApplications=sorted(set(s['app'] for s in self.policy.subscriptions.values())),
             pendingRequests=len(self.policy.requests),lastError=self.error,ttff=self.gnss.ttff,
             satellitesVisible=len(self.satellites) if self.satellites is not None else None,
             satellitesUsed=sum(bool(s.get('used')) for s in self.satellites) if self.satellites is not None and self.config['backend']=='gpsd' else self.live.get('satellitesUsed') if self.live and age(self.live)<=30 else None,
-            networkProvider='GeoClue explicitly authorised; its configured sources may use the network' if self.config.get('networkAuthorized') else 'Disabled; no positioning observations uploaded',
+            networkProvider=('beaconDB Wi-Fi/LTE; queries only, no IP fallback or submissions' if self.config.get('networkBackend')=='beacondb' else 'GeoClue explicitly authorised; its configured sources may use the network') if self.config.get('networkAuthorized') else 'Disabled; no positioning observations uploaded',
             networkFallbackState=getattr(self,'network_state','Disabled'),
+            assistance=getattr(self.gnss,'assistance',{}),
             internalGnss='Session-capable; operational only after a verified real fix',
             batterySaver=self.saver,suspended=self.sleeping)
 
@@ -234,6 +237,7 @@ class Service(dbus.service.Object):
         if 'accuracy' in data and data['accuracy'] not in ('high','balanced','saving'):raise Rejected('Invalid accuracy mode')
         if 'retention' in data:number(data['retention'],1,90)
         if 'grid' in data:number(data['grid'],1000,100000)
+        if 'networkBackend' in data and data['networkBackend'] not in ('geoclue','beacondb'):raise Rejected('Invalid network positioning backend')
         if data.get('backend',self.config['backend']) not in ('qualcomm-loc','gpsd','geoclue'):raise Rejected('Invalid backend')
         if data.get('backend',self.config['backend'])=='geoclue' and not data.get('networkAuthorized',self.config['networkAuthorized']):raise Rejected('Separate online positioning authorisation required')
 
@@ -241,11 +245,11 @@ class Service(dbus.service.Object):
     @guarded
     def Configure(self,data,sender):
         self.admin(sender);data=document(data);self.validate_config(data)
-        backend_changed=any(k in data and data[k]!=self.config[k] for k in ('backend','networkAuthorized'))
+        backend_changed=any(k in data and data[k]!=self.config[k] for k in ('backend','networkAuthorized','networkBackend'))
         if backend_changed and (self.gnss.active or self.gnss.stopping):raise Rejected('Disable location and wait for provider shutdown before changing backend')
         settings=dict(self.config,**data);atomic(self.directory/'settings.json',settings);self.config=settings
         self.history.enabled=settings['history'];self.history.retention=settings['retention']
-        if backend_changed:self.gnss=self.provider()
+        if backend_changed:self.reconcile_network(False);self.gnss=self.provider()
         if not settings['enabled']:self.test_until=0;self.live=None;self.policy.subscriptions.clear();self.fences.states.clear()
         if self.history.path.exists():
             with self.history.db() as db:self.history.prune(db,time.time())
@@ -370,7 +374,7 @@ class Service(dbus.service.Object):
         elif (not adapter or not adapter.active) and time.monotonic()>=self.network_retry:
             self.network_retry=time.monotonic()+60
             try:
-                self.network_adapter=GeoClue(self.system,True,self.on_network_position,self.on_network_status)
+                self.network_adapter=NetworkLocation(self.on_network_position,self.on_network_status) if self.config.get('networkBackend')=='beacondb' else GeoClue(self.system,True,self.on_network_position,self.on_network_status)
                 self.network_adapter.start(60)
             except (dbus.DBusException,OSError,ValueError):
                 if self.network_adapter:

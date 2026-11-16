@@ -259,7 +259,7 @@ def mobile(args):
     run(["xfconf-query", "-c", "xfce4-desktop", "-p", "/desktop-icons/icon-size",
          "-n", "-t", "uint", "-s", str(args.icon_size)])
     run(["wmctrl", "-n", str(args.workspaces)])
-    print(f"DPI and {args.icon_size}px desktop icons set. Use EtherPocket launcher or onboard for X11 keyboard.")
+    print(f"DPI and {args.icon_size}px desktop icons set. Use EtherKeyboard in the EtherPocket dock.")
 
 
 def main():

@@ -6,14 +6,17 @@ import time
 from gi.repository import GLib
 
 class Gnss:
-    def __init__(self,position,status,satellites):
+    def __init__(self,position,status,satellites,online=False):
         self.position=position;self.status=status;self.satellites=satellites
         self.process=None;self.active=False;self.stopping=False;self.ttff=None
         self.closed=lambda:None;self.buffer=b'';self.started=0;self.watch=0;self.terminal=False
+        self.online=online;self.assistance={}
     def start(self,interval=5):
         if self.process or self.stopping:return
         try:
-            self.process=subprocess.Popen(['/usr/libexec/etherlocation-qmi','--private-json','--interval',str(max(5,min(300,int(interval))))],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+            args=['/usr/bin/python3','/usr/share/etherlocation/assisted_gnss.py','--private-json','--interval',str(max(5,min(300,int(interval))))]
+            if self.online:args.append('--online')
+            self.process=subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
             os.set_blocking(self.process.stdout.fileno(),False)
             self.active=True;self.buffer=b'';self.ttff=None;self.started=time.monotonic();self.terminal=False
             self.status('Initialising','')
@@ -29,7 +32,9 @@ class Gnss:
                 line,self.buffer=self.buffer.split(b'\n',1)
                 try:
                     data=json.loads(line)
-                    if data['event']=='position' and self.active:
+                    if data['event'].startswith('assistance-') and self.active:
+                        self.assistance[data['event'][11:]]={k:v for k,v in data.items() if k not in ('event','servers')}
+                    elif data['event']=='position' and self.active:
                         if self.ttff is None:self.ttff=round(time.monotonic()-self.started,2)
                         self.position(data['position'])
                     elif data['event']=='satellites' and self.active:self.satellites(data['satellites'])

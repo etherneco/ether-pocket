@@ -12,6 +12,7 @@ Funkcje:
 - kliknięcia, przeciąganie, przewijanie i klawiatura;
 - tryb tylko do podglądu: odznacz „Sterowanie”;
 - zapisywanie obrazu do pliku PNG na komputerze;
+- „Kopiuj zrzut”: kopiowanie obrazu telefonu do schowka Windows, do wklejenia jako obraz;
 - skalowanie obrazu do okna i wybór 1–15 klatek/s w ustawieniach.
 
 Kliknij obraz, aby skierować klawiaturę do telefonu. Po wyjściu z obrazu lub

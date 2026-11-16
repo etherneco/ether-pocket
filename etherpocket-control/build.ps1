@@ -2,8 +2,8 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $projectRoot
 try {
-    python -m unittest discover -s etherpocket-control -p test_transport.py
-    if ($LASTEXITCODE -ne 0) { throw 'Transport tests failed' }
+    python -m unittest discover -s etherpocket-control -p 'test_*.py'
+    if ($LASTEXITCODE -ne 0) { throw 'Control tests failed' }
     $agentData = (Join-Path $PSScriptRoot 'agent.py') + ';.'
     python -m PyInstaller --noconfirm --windowed --onedir --name EtherPocketControl --distpath build/windows --workpath build/windows-work --specpath build --add-data $agentData etherpocket-control/app.py
     if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }

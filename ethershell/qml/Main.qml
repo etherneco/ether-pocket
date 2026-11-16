@@ -24,7 +24,6 @@ ApplicationWindow {
     property string page: "home"
     property real unit:factor
     property real notificationSafeTop:0
-    function home(destination){page=destination}
     NotificationUi.NotificationBanner {host:root}
     onPageChanged:if(page==="network"){settingsWorkspace.go("network");page="settings"}
     property string query: ""
@@ -56,7 +55,13 @@ ApplicationWindow {
     DesignTokens {id:mobileTheme}
     color: dark ? "#101c32" : "#e6f2ff"
     Timer {interval: 1000; running: true; repeat: true; onTriggered: root.clock=Qt.formatDateTime(new Date(),"HH:mm")}
-    function home() {root.page="home";root.showNormal();root.raise();root.requestActivate();Core.refresh()}
+    function home(destination) {
+        root.page=destination || "home"
+        root.showNormal()
+        root.raise()
+        root.requestActivate()
+        Core.refresh()
+    }
     function launch(id) {Core.launch(id);root.showMinimized()}
     function favorite(id) {let f=Core.preferences.favorites.slice();let index=f.indexOf(id);if(index<0)f.push(id);else f.splice(index,1);Core.setting("favorites",f)}
     component Action: Button {

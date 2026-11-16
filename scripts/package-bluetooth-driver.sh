@@ -12,7 +12,7 @@ install -m 0644 /opt/etherpocket/bluetooth-driver/hci_ldisc.c /opt/etherpocket/b
 install -m 0644 /opt/etherpocket/kernel/COPYING "$stage/usr/share/doc/etherbluetooth-gm1920-driver/copyright"
 cat > "$stage/DEBIAN/control" <<'EOF'
 Package: etherbluetooth-gm1920-driver
-Version: 0.1.0
+Version: 0.1.1
 Architecture: arm64
 Maintainer: Etherneco LTD
 Depends: python3, kmod, bluez
@@ -51,4 +51,4 @@ systemctl daemon-reload
 depmod 4.14.117-perf
 EOF
 chmod 0755 "$stage/DEBIAN/preinst" "$stage/DEBIAN/postinst" "$stage/DEBIAN/prerm" "$stage/DEBIAN/postrm"
-dpkg-deb --root-owner-group --build "$stage" "$root/build/etherbluetooth-gm1920-driver_0.1.0_arm64.deb"
+dpkg-deb --root-owner-group --build "$stage" "$root/build/etherbluetooth-gm1920-driver_0.1.1_arm64.deb"

@@ -12,6 +12,7 @@ if [ "$(cat "$marker" 2>/dev/null)" = etherPocket ]; then
     rm "$marker"
     sync
     mount -o remount,ro /newroot || exit 1
+    /usr/bin/etherpocket-bootmenu /usr/share/etherpocket/bootmenu --splash-only >> /run/bootmenu.log 2>&1
     exit 0
 fi
 while :; do

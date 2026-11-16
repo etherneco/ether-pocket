@@ -1,0 +1,42 @@
+--- a/drivers/input/oneplus_touchscreen/touchpanel_common_driver.c
++++ b/drivers/input/oneplus_touchscreen/touchpanel_common_driver.c
+@@ -1,4 +1,5 @@
+ #include <asm/uaccess.h>
++#include <linux/init.h>
+ #include <linux/irq.h>
+ #include <linux/kernel.h>
+ #include <linux/slab.h>
+@@ -67,6 +68,18 @@
+ static int lcd_id = 0;
+ static int gesture_switch_value = 0;
+ 
++/* Only native etherPocket images opt in; retain the vendor boot mode and
++ * its firmware-update restrictions, changing just the input probe gate.
++ */
++static bool etherpocket_charger_touch;
++
++static int __init etherpocket_charger_touch_setup(char *str)
++{
++    etherpocket_charger_touch = str && !strcmp(str, "1");
++    return 1;
++}
++__setup("etherpocket.charger_touch=", etherpocket_charger_touch_setup);
++
+ 
+ /* add haptic audio tp mask */
+ struct shake_point record_point[10];
+@@ -4381,7 +4394,13 @@
+ #ifdef CONFIG_TOUCHPANEL_MTK_PLATFORM
+ 		if ((ts->boot_mode == META_BOOT || ts->boot_mode == FACTORY_BOOT))
+ #else
+-		if ((ts->boot_mode == MSM_BOOT_MODE__FACTORY || ts->boot_mode == MSM_BOOT_MODE__RF || ts->boot_mode == MSM_BOOT_MODE__WLAN || ts->boot_mode == MSM_BOOT_MODE__CHARGE))
++        if (ts->boot_mode == MSM_BOOT_MODE__CHARGE && etherpocket_charger_touch)
++            TPD_INFO("etherPocket: allowing touchscreen probe in charger mode\n");
++        if (ts->boot_mode == MSM_BOOT_MODE__FACTORY ||
++            ts->boot_mode == MSM_BOOT_MODE__RF ||
++            ts->boot_mode == MSM_BOOT_MODE__WLAN ||
++            (ts->boot_mode == MSM_BOOT_MODE__CHARGE &&
++             !etherpocket_charger_touch))
+ #endif
+ 		{
+ 			TPD_INFO("%s: not int normal mode, return.\n", __func__);

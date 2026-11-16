@@ -4,7 +4,7 @@ class Client:
     def __init__(self):
         import dbus
         self.bus=dbus.SessionBus(private=True)
-        self.api=dbus.Interface(self.bus.get_object('com.etherneco.EtherLocation1','/com/etherneco/EtherLocation1'),'com.etherneco.EtherLocation1')
+        self.api=dbus.Interface(self.bus.get_object('com.etherneco.EtherLocation1','/com/etherneco/EtherLocation1',follow_name_owner_changes=True),'com.etherneco.EtherLocation1')
         self.token=None
     def request_permission(self,**options):return str(self.api.RequestPermission(json.dumps(options)))
     def start(self,**options):self.token=str(self.api.StartUpdates(json.dumps(options)));return self.token

@@ -178,7 +178,8 @@ int main(int argc,char **argv){
             else if(command=="power-display"){
                 const auto action=request["action"].toString();
                 if(action=="off")power.screenOff();else if(action=="on")power.wake();
-                client->write(QJsonDocument(QJsonObject{{"blank",media.property("screenBlank").toBool()},{"timeoutSeconds",media.property("powerTimeout").toInt()},{"brightness",QJsonValue::fromVariant(core.telemetry().value("brightness"))}}).toJson(QJsonDocument::Compact)+'\n');client->disconnectFromServer();return;
+                const auto *menu=w->findChild<QObject*>("etherPowerMenu");
+                client->write(QJsonDocument(QJsonObject{{"blank",media.property("screenBlank").toBool()},{"timeoutSeconds",media.property("powerTimeout").toInt()},{"brightness",QJsonValue::fromVariant(core.telemetry().value("brightness"))},{"powerMenuVisible",menu&&menu->property("visible").toBool()},{"x11",QJsonObject::fromVariantMap(media.x11Status())}}).toJson(QJsonDocument::Compact)+'\n');client->disconnectFromServer();return;
             }
             else if(command=="power-brightness")power.setBrightness(request["value"].toInt());
             else if(command=="pocket")pocket.setEnabled(request["enabled"].toBool());

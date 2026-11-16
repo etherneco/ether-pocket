@@ -101,9 +101,8 @@ EOF
 cat > /mnt/mobian/etc/xdg/autostart/etherpocket-onboard.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=Onboard touch keyboard
-Exec=onboard
-OnlyShowIn=XFCE;
+Name=Onboard (replaced by EtherKeyboard)
+Hidden=true
 EOF
 mount --bind /dev /mnt/mobian/dev
 mount -t proc proc /mnt/mobian/proc

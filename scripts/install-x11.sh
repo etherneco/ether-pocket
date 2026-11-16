@@ -5,7 +5,7 @@ cd -- "$(dirname -- "$0")/.."
 packages=(xserver-xorg-core xinit xauth x11-xserver-utils xinput
   xserver-xorg-input-libinput xfce4 xfce4-terminal openbox lightdm
   lightdm-gtk-greeter mesa-utils mesa-utils-bin libgl1-mesa-dri
-  libegl-mesa0 libgles2 x11-utils onboard xfce4-appfinder
+  libegl-mesa0 libgles2 x11-utils xfce4-appfinder
   xfce4-power-manager wmctrl python3 unclutter-xfixes util-linux)
 case "${1:-}" in
   '') printf 'Preview only; run on native ARM64 Linux with --apply.\n'

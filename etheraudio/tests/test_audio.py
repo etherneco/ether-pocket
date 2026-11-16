@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from core import Audio,AudioError,DEFAULTS,is_monitor,volume
 
@@ -46,6 +47,27 @@ class AudioTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.backend=Backend();self.audio=Audio(self.temp.name,self.backend)
         self.audio.refresh();self.backend.calls.clear()
     def tearDown(self):self.temp.cleanup()
+    def test_idle_refresh_reads_backend_once(self):
+        with patch.object(self.backend, 'snapshot', wraps=self.backend.snapshot) as snapshot:
+            state = self.audio.refresh()
+        self.assertEqual(snapshot.call_count, 1)
+        self.assertEqual(state['sink-inputs'][0]['percent'], 50)
+        self.assertEqual(len(state['sources']), 1)
+        self.assertEqual(self.backend.calls, [])
+    def test_new_stream_levels_are_read_back_before_publishing(self):
+        self.backend.data['sink-inputs'].append(dict(endpoint(8,'new'),sink=1,client=30))
+        with patch.object(self.backend, 'snapshot', wraps=self.backend.snapshot) as snapshot:
+            state = self.audio.refresh()
+        self.assertEqual(snapshot.call_count, 2)
+        self.assertEqual(state['sink-inputs'][1]['percent'], 70)
+    def test_focus_changes_are_read_back_but_stable_focus_needs_one_snapshot(self):
+        self.audio.focus['lease'] = dict(owner=':1.1', kind='alarm')
+        with patch.object(self.backend, 'snapshot', wraps=self.backend.snapshot) as snapshot:
+            self.assertEqual(self.audio.refresh()['sink-inputs'][0]['percent'], 20)
+            self.assertEqual(snapshot.call_count, 2)
+            snapshot.reset_mock()
+            self.assertEqual(self.audio.refresh()['sink-inputs'][0]['percent'], 20)
+            self.assertEqual(snapshot.call_count, 1)
     def test_existing_stack_and_levels_are_preserved_on_start(self):
         self.assertEqual(volume(self.audio.state['sink-inputs'][0]),50)
         self.assertEqual(len(self.audio.state['sources']),1)

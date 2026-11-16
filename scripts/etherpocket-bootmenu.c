@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +22,8 @@ struct surface { uint32_t handle, fb, pitch; uint64_t size; void *map; };
 struct selection { int selected, armed, ignore_power; };
 static int fd = -1;
 static uint32_t connector_id, crtc_id, plane_id;
+static volatile sig_atomic_t stop_animation;
+static void handoff(int signal_number) { (void)signal_number; stop_animation=1; }
 
 static int key(struct selection *s, unsigned code, int value) {
     if ((code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) && value == 1) {
@@ -171,6 +174,7 @@ int main(int argc,char **argv) {
     if (argc==2 && !strcmp(argv[1],"--selftest")) return selftest();
     const char *assets=argc>1 ? argv[1] : "/usr/share/etherpocket/bootmenu";
     int timeout=argc>2 ? atoi(argv[2]) : 0;
+    int splash_only=argc>2 && !strcmp(argv[2],"--splash-only");
     struct selection selection={0};
     if (argc>3 && !strcmp(argv[3],"1")) selection.selected=1;
     struct surface surfaces[2]={{0}};
@@ -183,10 +187,12 @@ int main(int argc,char **argv) {
         char path[512]; snprintf(path,sizeof(path),"%s/option-%d.xrgb",assets,i);
         if (surface_create(&surfaces[i],path)) { perror("menu asset framebuffer"); return 2; }
     }
-    if (show(surfaces[selection.selected].fb,&mode,1)) return 2;
+    if (!splash_only && show(surfaces[selection.selected].fb,&mode,1)) return 2;
     syswrite("/sys/class/backlight/panel0-backlight/bl_power","0\n");
     syswrite("/sys/class/backlight/panel0-backlight/brightness","300\n");
     struct pollfd keys[32]; int n=0;
+    int result=124;
+    if (splash_only) { result=0; goto done; }
     for (int i=0;i<32;i++) {
         char path[64],name[128]={0}; snprintf(path,sizeof(path),"/dev/input/event%d",i);
         int f=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC); if (f<0) continue;
@@ -199,7 +205,6 @@ int main(int argc,char **argv) {
     }
     if (n<2) { fprintf(stderr,"Power/volume input devices incomplete\n"); return 2; }
     time_t started=time(NULL);
-    int result=124;
     for (;;) {
         if (timeout>0 && time(NULL)-started>=timeout) break;
         if (poll(keys,n,250)<0) { if (errno==EINTR) continue; break; }
@@ -220,6 +225,72 @@ int main(int argc,char **argv) {
 done:
     fprintf(stderr,"Boot-menu result=%d\n",result);
     for (int i=0;i<n;i++) close(keys[i].fd);
+    /* Keep scanout alive across switch_root. Xorg may take DRM master while
+     * this bounded holder retains the framebuffer; it never owns input. */
+    if (result == 0) {
+        char path[512];
+        struct surface splash = {0};
+        snprintf(path,sizeof(path),"%s/splash.xrgb",assets);
+        if (!surface_create(&splash,path) && !show(splash.fb,&mode,splash_only)) {
+            struct surface next={0};
+            int animation=-1;
+            int run_dir=open("/run",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+            if (run_dir>=0 && !access("/newroot/etc/etherpocket/animated-startup",F_OK) &&
+                !surface_create(&next,path)) {
+                snprintf(path,sizeof(path),"%s/startup-frames.xrgb",assets);
+                animation=open(path,O_RDONLY|O_CLOEXEC);
+            }
+            signal(SIGUSR1,handoff);
+            if (animation<0) drmDropMaster(fd);
+            pid_t holder = fork();
+            if (holder == 0) {
+                setsid();
+                chdir("/");
+                if (animation>=0) {
+                    FILE *pidfile=fopen("/run/etherpocket-splash.pid","w");
+                    if (pidfile) {
+                        fprintf(pidfile,"%d\n",getpid()); fclose(pidfile);
+                        fprintf(stderr,"Animated EtherPocket startup active\n");
+                    } else {
+                        close(animation); animation=-1; drmDropMaster(fd);
+                    }
+                }
+                close(0); close(1);
+                if (animation>=0) {
+                    const size_t bytes=1000u*260u*4u;
+                    void *tile=malloc(bytes);
+                    struct timespec now;
+                    clock_gettime(CLOCK_MONOTONIC,&now);
+                    time_t until=now.tv_sec+120;
+                    unsigned frame=0;
+                    for (; tile && !stop_animation && now.tv_sec<until; frame++) {
+                        struct surface *target=frame%2 ? &splash : &next;
+                        if (pread(animation,tile,bytes,(frame%24)*bytes)!=(ssize_t)bytes) {
+                            fprintf(stderr,"Startup animation frame read failed\n"); break;
+                        }
+                        for (unsigned y=0;y<260;y++)
+                            memcpy((char *)target->map+(1470+y)*target->pitch+220*4,
+                                   (char *)tile+y*1000*4,1000*4);
+                        if (show(target->fb,&mode,0)) break;
+                        usleep(80000);
+                        clock_gettime(CLOCK_MONOTONIC,&now);
+                    }
+                    free(tile); close(animation);
+                    drmDropMaster(fd);
+                    fprintf(stderr,"EtherPocket animation ended: handoff=%d frames=%u\n",stop_animation,frame);
+                    /* /run has moved into the real root by this point. */
+                    unlinkat(run_dir,"etherpocket-splash.pid",0);
+                }
+                if (run_dir>=0) close(run_dir);
+                close(2);
+                sleep(120);
+                close(fd);
+                _exit(0);
+            }
+            if (holder > 0) { close(fd); return result; }
+            if (animation>=0) { close(animation); drmDropMaster(fd); }
+        }
+    }
     for (int i=0;i<2;i++) {
         if (surfaces[i].map) munmap(surfaces[i].map,surfaces[i].size);
         if (surfaces[i].fb) drmModeRmFB(fd,surfaces[i].fb);

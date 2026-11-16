@@ -16,6 +16,8 @@ from maps import Maps
 from domain import Tracks, coordinates, choose, distance
 from network import Providers
 
+MAX_VISIBLE_POINTS = 10000
+
 
 class Application:
     def __init__(self):
@@ -69,7 +71,8 @@ class Application:
         p=choose([self.fix,self.ip,self.last])
         rows=self.tracks.list() if not self.locked else []
         track=self.tracks.active
-        if track is not None and not self.locked:self.view=self.tracks.points(track)[-10000:]
+        if track is not None and not self.locked:
+            self.view = self.tracks.points(track, limit=MAX_VISIBLE_POINTS)
         info=self.tracks.summary(track) if track is not None and not self.locked else dict(distance=0,duration=0,samples=0)
         payload=dict(ready=True,settings=self.settings,mode=self.mode,message=self.message,position=p if not self.locked else None,manual=self.manual if not self.locked else None,
                      location=self.location,locked=self.locked,interval=self.interval,recording=track is not None,paused=self.tracks.paused,interrupted=self.tracks.interrupted,
@@ -84,7 +87,20 @@ class Application:
             self.notice=int(api.Notify('EtherMAP',self.dbus.UInt32(getattr(self,'notice',0)),'find-location',title,'Local tracking. Open EtherMAP for controls.',self.dbus.Array([],signature='s'),self.dbus.Dictionary({'resident':self.dbus.Boolean(persistent)},signature='sv'),0 if persistent else 5000,timeout=1))
         except self.dbus.DBusException:pass
 
-    def opts(self):return dict(precision='precise' if self.settings['precise'] else 'approximate',background=self.settings['background'],interval=self.interval,timeout=3600,maxAge=30)
+    def opts(self,request_background=False):
+        # Foreground use must not require a background grant just because the
+        # user enabled the tracking preference. Request that grant separately.
+        background=self.settings['background'] and (request_background or not self.focused or self.locked)
+        return dict(precision='precise' if self.settings['precise'] else 'approximate',background=background,interval=self.interval,timeout=3600,maxAge=30)
+
+    def location_error(self,error):
+        reason=str(error).split(': ',1)[-1][:200]
+        if 'permission required' in reason.lower():
+            return reason+' · Request location permission in Maps settings, then approve EtherMAP in Settings → Location'
+        if 'foreground' in reason.lower():return 'Keep EtherMAP focused and unlocked, or explicitly authorise background location'
+        if 'No acceptable real fix' in reason:
+            return 'Searching for a GPS fix · no valid device position received yet'
+        return 'EtherLocation · '+reason
 
     def release(self):
         if self.client:
@@ -143,7 +159,7 @@ class Application:
                         self.stationary=0<=self.fix.get('speed',1)<0.5
                         self.tracks.sample(self.fix)
                     except self.dbus.DBusException as e:
-                        self.fix=None;self.tracks.gap();self.message=str(e)[:200]
+                        self.fix=None;self.tracks.gap();self.message=self.location_error(e)
                         # A revoked/expired session is never silently renewed every tick.
                         if any(s in str(e).lower() for s in ('expired','unknown','permission','foreground','disabled','suspended')):self.release()
             else:self.release()
@@ -151,7 +167,7 @@ class Application:
             if active and not self.fix and self.settings['ipConsent'] and self.settings['ipEndpoint'] and time.monotonic()-self.ipAttempt>900:
                 self.request_ip()
         except (self.dbus.DBusException,ValueError,OSError) as e:
-            self.message='EtherLocation unavailable · map viewing remains available';self.fix=None;self.tracks.gap()
+            self.message=self.location_error(e);self.fix=None;self.tracks.gap()
         self.emit();return True
 
     def command(self,row):
@@ -168,7 +184,7 @@ class Application:
             if a.get('ipConsent') is False:self.ip=None
         elif op=='permission':
             if self.client is None:raise Rejected('EtherLocation unavailable')
-            self.client.request_permission(**self.opts());self.message='Review EtherMAP in Settings → Location → Application permissions'
+            self.client.request_permission(**self.opts(request_background=True));self.message='Review EtherMAP in Settings → Location → Application permissions'
         elif op=='mode':
             mode=a['value']
             if mode not in ('Off','Follow Me','Track Route','Navigation'):raise Rejected('Unknown tracking mode')
@@ -212,7 +228,9 @@ class Application:
         elif op=='routeClear':self.route={}
         elif op=='savePlace':self.tracks.save_place(a['name'],a['latitude'],a['longitude'])
         elif op=='deletePlace':self.tracks.delete_place(a['id'])
-        elif op=='viewTrack':self.viewId=a['id'];self.view=self.tracks.points(a['id'])[-10000:]
+        elif op=='viewTrack':
+            self.viewId = a['id']
+            self.view = self.tracks.points(a['id'], limit=MAX_VISIBLE_POINTS)
         elif op=='renameTrack':self.tracks.rename(a['id'],a['name'])
         elif op=='deleteTrack':
             self.tracks.delete(a['id'])

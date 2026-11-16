@@ -43,7 +43,11 @@ public:
     QVariantList notices() const {return m_notices;}
     int smsUnread()const{return m_smsUnread;}
     Q_INVOKABLE void activateNotice(uint id);
-    void synchronizeNotices(const QVariantList &cards){m_notices=cards;emit noticesChanged();}
+    void synchronizeNotices(const QVariantList &cards) {
+        if (m_notices == cards) return;
+        m_notices = cards;
+        emit noticesChanged();
+    }
     QVariantMap telemetry() const {return m_telemetry;}
     QVariantMap preferences() const {return m_preferences;}
     QObject *bluetooth() const;
@@ -111,14 +115,15 @@ private:
     QString m_nativeFrameTheme;
     QTimer m_timer;
     int m_busy=0;
-    bool m_refreshing=false;
+    bool m_windowsRefreshing=false;
+    bool m_networksRefreshing=false;
+    bool m_displaysRefreshing=false;
     void *m_display=nullptr;
     struct Input {QString text,symbol;bool ctrl=false,alt=false,shift=false,super=false,altgr=false;};
     QQueue<Input> m_textQueue;
     bool m_typing=false;
     int m_injectionCode=0,m_mappingWidth=0;
     QVector<unsigned long> m_originalMapping;
-    bool m_restoreOnboard=false;
     unsigned int m_previousLocked=0,m_previousLatched=0;
 };
 

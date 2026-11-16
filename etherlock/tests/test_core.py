@@ -1,13 +1,30 @@
 import json
+import hashlib
 import pathlib
 import sys
 import tempfile
 import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from core import DEFAULTS, CHECKS, LockState, Events, policy, accepted, locker_environment
+from core import DEFAULTS, CHECKS, LockState, Events, policy, accepted, locker_environment, fingerprints
 
 
 class SecurityTests(unittest.TestCase):
+    def test_streamed_fingerprints_match_full_file_hashes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            empty = pathlib.Path(folder) / 'empty'
+            large = pathlib.Path(folder) / 'large'
+            empty.write_bytes(b'')
+            data = b'acceptance-build\0' * 150000
+            large.write_bytes(data)
+            self.assertEqual(
+                fingerprints([str(empty), str(large)]),
+                {
+                    str(empty): hashlib.sha256(b'').hexdigest(),
+                    str(large): hashlib.sha256(data).hexdigest(),
+                },
+            )
+            with self.assertRaises(OSError):
+                fingerprints([str(pathlib.Path(folder) / 'missing')])
     def test_enable_requires_every_gate(self):
         for check in CHECKS:
             evidence = dict.fromkeys(CHECKS, True); evidence[check] = False

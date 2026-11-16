@@ -57,17 +57,25 @@ class Store:
             try:
                 raw = json.loads(path.read_text())
                 if raw.get('schemaVersion', 0) not in (0, 1):
-                    raise PowerError('Unknown configuration schema; automatic writes disabled')
+                    raise PowerError(
+                        'Unknown configuration schema; automatic writes disabled'
+                    )
                 if raw.get('schemaVersion', 0) == 0:
                     self.migration = 'Migrated legacy preferences to schema 1'
                     raw['schemaVersion'] = 1
                 self.config.update(raw)
                 validate_config(self.config)
             except (ValueError, OSError) as e:
-                raise PowerError('Power configuration is invalid; preserved for recovery') from e
+                raise PowerError(
+                    'Power configuration is invalid; preserved for recovery'
+                ) from e
         self.db = sqlite3.connect(self.root / 'history.sqlite', check_same_thread=False)
-        self.db.execute('CREATE TABLE IF NOT EXISTS samples (timestamp REAL PRIMARY KEY, document TEXT NOT NULL)')
-        self.db.execute('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, timestamp REAL, kind TEXT, document TEXT)')
+        self.db.execute(
+            'CREATE TABLE IF NOT EXISTS samples (timestamp REAL PRIMARY KEY, document TEXT NOT NULL)'
+        )
+        self.db.execute(
+            'CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, timestamp REAL, kind TEXT, document TEXT)'
+        )
 
     def save(self, document):
         validate_config(document)
@@ -83,36 +91,77 @@ class Store:
 
     def record(self, sample, stamp=None):
         stamp = time.time() if stamp is None else stamp
-        fields = ('capacity', 'status', 'externalPower', 'batteryPowerW', 'usbInputPowerW', 'batteryTemperatureC',
-                  'cpuTemperatureC', 'gpuTemperatureC', 'cpuUtilisationPercent', 'brightnessPercent', 'profile',
-                  'currentA', 'fullCapacityAh')
+        fields = (
+            'capacity',
+            'status',
+            'externalPower',
+            'batteryPowerW',
+            'usbInputPowerW',
+            'batteryTemperatureC',
+            'cpuTemperatureC',
+            'gpuTemperatureC',
+            'cpuUtilisationPercent',
+            'brightnessPercent',
+            'profile',
+            'currentA',
+            'fullCapacityAh',
+        )
         document = {k: sample.get(k) for k in fields}
-        self.db.execute('INSERT OR REPLACE INTO samples VALUES(?,?)', (stamp, json.dumps(redact(document))))
+        self.db.execute(
+            'INSERT OR REPLACE INTO samples VALUES(?,?)',
+            (stamp, json.dumps(redact(document))),
+        )
         self.db.execute('DELETE FROM samples WHERE timestamp<?', (stamp - 30 * 86400,))
-        self.db.execute('DELETE FROM samples WHERE timestamp < (SELECT timestamp FROM samples ORDER BY timestamp DESC LIMIT 1 OFFSET 86399)')
+        self.db.execute(
+            'DELETE FROM samples WHERE timestamp < (SELECT timestamp FROM samples ORDER BY timestamp DESC LIMIT 1 OFFSET 86399)'
+        )
         self.db.commit()
 
     def event(self, kind, data):
-        self.db.execute('INSERT INTO events(timestamp,kind,document) VALUES(?,?,?)', (time.time(), kind, json.dumps(redact(data))))
-        self.db.execute('DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 1000)')
+        self.db.execute(
+            'INSERT INTO events(timestamp,kind,document) VALUES(?,?,?)',
+            (time.time(), kind, json.dumps(redact(data))),
+        )
+        self.db.execute(
+            'DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 1000)'
+        )
         self.db.commit()
 
     def history(self, hours):
         if hours not in (1, 24, 168, 720):
             raise PowerError('History range must be 1, 24, 168 or 720 hours')
-        rows = self.db.execute('SELECT timestamp,document FROM samples WHERE timestamp>=? ORDER BY timestamp', (time.time() - hours * 3600,)).fetchall()
-        # Bin, rather than discard, samples for bounded rendering over long ranges.
-        stride = max(1, math.ceil(len(rows) / 240))
+        cutoff = time.time() - hours * 3600
+        count = self.db.execute(
+            'SELECT count(*) FROM samples WHERE timestamp>=?', (cutoff,)
+        ).fetchone()[0]
+        rows = self.db.execute(
+            'SELECT timestamp,document FROM samples WHERE timestamp>=? ORDER BY timestamp',
+            (cutoff,),
+        )
+        # Read one bin at a time instead of retaining the entire JSON history.
+        stride = max(1, math.ceil(count / 240))
         results = []
-        for pos in range(0, len(rows), stride):
-            group = rows[pos:pos + stride]
+        while group := rows.fetchmany(stride):
             values = [json.loads(r[1]) for r in group]
             row = {'timestamp': group[-1][0], 'samples': len(group)}
-            for key in ('capacity', 'batteryPowerW', 'usbInputPowerW', 'batteryTemperatureC', 'cpuTemperatureC', 'gpuTemperatureC', 'cpuUtilisationPercent', 'brightnessPercent'):
-                available = [v[key] for v in values if isinstance(v.get(key), (int, float))]
+            for key in (
+                'capacity',
+                'batteryPowerW',
+                'usbInputPowerW',
+                'batteryTemperatureC',
+                'cpuTemperatureC',
+                'gpuTemperatureC',
+                'cpuUtilisationPercent',
+                'brightnessPercent',
+            ):
+                available = [
+                    v[key] for v in values if isinstance(v.get(key), (int, float))
+                ]
                 row[key] = sum(available) / len(available) if available else None
             row['profile'] = values[-1].get('profile')
-            row['powerScope'] = 'Battery terminal power and USB input estimate are separate; no total-device watts'
+            row['powerScope'] = (
+                'Battery terminal power and USB input estimate are separate; no total-device watts'
+            )
             results.append(row)
         return results
 

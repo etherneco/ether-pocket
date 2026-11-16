@@ -42,7 +42,7 @@ ApplicationWindow {
     property bool terminalActive: Pocket.activeProfile.keyboard==="terminal"
     property bool full: !!Pocket.activeWindow.fullscreen && !homeShown
     property var order: Core.preferences.dockOrder
-    DesignTokens {id: theme}
+    DesignTokens {id: theme;dark:Core.preferences.dark||(root.page==="home"&&!!Core.preferences.wallpaper)}
     property real notificationSafeTop: chrome.visible?chrome.height:0
     NotificationUi.NotificationBanner {host:root}
     PhoneUi.IncomingOverlay {control:Phone;locked:root.homeLocked||!!LockControl.state.locked}
@@ -137,7 +137,9 @@ ApplicationWindow {
         }
     }
 
-    Rectangle {anchors.fill:parent;color:theme.surface}
+    Image {anchors.fill:parent;source:Core.preferences.wallpaper?"file://"+Core.preferences.wallpaper:"";fillMode:Image.PreserveAspectCrop;visible:root.page==="home"}
+    Rectangle {anchors.fill:parent;color:theme.surface;opacity:root.page==="home"&&Core.preferences.wallpaper ? .28 : 1}
+    NumberAnimation on opacity {from:0;to:1;duration:350;running:!!Core.preferences.animations}
     Item {
         enabled: !root.homeLocked
         property bool settingsActive:root.page==="settings"||root.page==="network"||root.page==="mobile"
@@ -153,7 +155,9 @@ ApplicationWindow {
                     Caption {text:"Real Linux applications. A lighter way to move between them."}
                     GlassPanel {tokens:theme;Layout.fillWidth:true;Layout.preferredHeight:116
                         RowLayout {anchors.fill:parent;anchors.margins:18;spacing:16
-                            Image {source:"qrc:/brand.png";Layout.preferredWidth:100;Layout.preferredHeight:60;fillMode:Image.PreserveAspectFit}
+                            Rectangle {color:"#edf5ff";radius:12;Layout.preferredWidth:100;Layout.preferredHeight:68
+                                Image {anchors.fill:parent;anchors.margins:8;source:"qrc:/brand.png";fillMode:Image.PreserveAspectFit}
+                            }
                             ColumnLayout {Layout.fillWidth:true
                                 Text {text:"EtherPocket";color:theme.ink;font.pixelSize:23;font.weight:Font.DemiBold}
                                 Caption {text:DevelopmentSession?"Isolated development session":"EtherShell 2 experimental session"}
@@ -161,7 +165,7 @@ ApplicationWindow {
                             }
                         }
                     }
-                    TextField {Layout.fillWidth:true;implicitHeight:48;font.pixelSize:14;placeholderText:"Find an application";onTextEdited:{root.query=text;root.page="apps"}
+                    TextField {Layout.fillWidth:true;implicitHeight:48;font.pixelSize:14;color:theme.ink;placeholderTextColor:theme.muted;placeholderText:"Find an application";onTextEdited:{root.query=text;root.page="apps"}
                         background:Rectangle {radius:24;color:theme.elevated;border.color:theme.line}
                     }
                     Caption {text:"FAVOURITES  ·  hold to customise"}
@@ -178,7 +182,7 @@ ApplicationWindow {
                         TouchAction {tokens:theme;glyph:"gallery";text:"Screenshots";Layout.fillWidth:true;Layout.preferredWidth:0;onClicked:{Media.scan();root.page="gallery"}}
                     }
                     Item {Layout.fillHeight:true}
-                    Caption {text:"Debian · native X11 · "+Core.telemetry.hostname}
+                    Caption {text:"EtherPocket · Your pocket workspace"}
                 }}
                 ColumnLayout {
                     TextField {Layout.fillWidth:true;implicitHeight:48;placeholderText:"Search installed applications";text:root.query;onTextEdited:root.query=text;font.pixelSize:14}
@@ -409,12 +413,12 @@ ApplicationWindow {
                 }
                 Caption {text:(Core.telemetry.battery||"—")+"% battery  ·  "+(Core.telemetry.charging||"Status unavailable")}
                 RowLayout {Layout.fillWidth:true
-                    TouchAction {tokens:theme;glyph:"wifi";text:"Wi-Fi";selected:Core.networks.some(n=>n.active);Layout.fillWidth:true;onClicked:{Core.control("network-settings");root.quickVisible=false}}
-                    TouchAction {tokens:theme;glyph:"bluetooth";text:"Bluetooth";enabled:Core.telemetry.bluetooth;Layout.fillWidth:true;onClicked:{Core.control("bluetooth-settings");root.quickVisible=false}}
+                    TouchAction {tokens:theme;objectName:"wifiQuickToggle";glyph:"wifi";text:Core.settingsData.wifiRadio==="enabled"?"Wi-Fi ON":Core.settingsData.wifiRadio==="disabled"?"Wi-Fi OFF":"Wi-Fi";selected:Core.settingsData.wifiRadio==="enabled";enabled:Core.settingsData.wifiRadio==="enabled"||Core.settingsData.wifiRadio==="disabled";Layout.fillWidth:true;onClicked:Core.control("wifi",Core.settingsData.wifiRadio==="enabled"?"off":"on")}
+                    TouchAction {tokens:theme;objectName:"bluetoothQuickToggle";glyph:"bluetooth";text:Core.telemetry.bluetoothPowered?"Bluetooth ON":"Bluetooth OFF";selected:!!Core.telemetry.bluetoothPowered;enabled:Core.telemetry.bluetooth;Layout.fillWidth:true;onClicked:Core.control("bluetooth",Core.telemetry.bluetoothPowered?"off":"on")}
                 }
                 Caption {visible:!Core.telemetry.bluetooth;text:"Bluetooth controller is unavailable on this system."}
                 RowLayout {Layout.fillWidth:true
-                    TouchAction {tokens:theme;objectName:"mobileQuickToggle";text:Mobile.status.dataActive?"Mobile data ON":Mobile.status.dataPending?"Mobile data connecting":"Mobile data OFF";selected:!!Mobile.status.dataActive;Layout.fillWidth:true;enabled:!Mobile.busy&&(Mobile.status.canConnect||Mobile.status.canDisconnect);onClicked:{root.home("mobile");mobileSettings.toggleData()}}
+                    TouchAction {tokens:theme;objectName:"mobileQuickToggle";text:Mobile.status.dataStopping?"Mobile data stopping":Mobile.status.dataActive?"Mobile data ON":Mobile.status.dataPending?"Mobile data connecting":"Mobile data OFF";selected:!!Mobile.status.dataActive;Layout.fillWidth:true;enabled:!Mobile.busy&&!!(Mobile.status.canDisconnect||(Mobile.status.canConnect&&!!mobileSettings.selected.path));onClicked:{if(Mobile.status.canDisconnect)Mobile.disconnectData();else if(mobileSettings.selected.path)Mobile.connectProfile(mobileSettings.selected.path)}}
                     TouchAction {tokens:theme;text:"Mobile Network";Layout.fillWidth:true;onClicked:root.home("mobile")}
                 }
                 Caption {text:(Mobile.status.operator || "Mobile unavailable")+" · "+(Mobile.status.technology || "Unavailable")+" · "+(Mobile.status.signal || "Unavailable")+(Mobile.status.roaming?" · ROAMING":"")}

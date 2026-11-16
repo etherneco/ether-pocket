@@ -14,6 +14,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 from transport import CREATE_NO_WINDOW, frames, install_agent, map_pointer, ssh_command
+from windows_clipboard import copy_image
 
 ASSETS = Path(__file__).resolve().parent
 BASE = Path(sys.executable).parent if getattr(sys, 'frozen', False) else ASSETS.parent
@@ -46,6 +47,7 @@ class App:
         self.connect_button.pack(side='left')
         ttk.Button(toolbar, text='Rozłącz', command=self.disconnect).pack(side='left', padx=6)
         ttk.Button(toolbar, text='Zrzut ekranu', command=self.screenshot).pack(side='left')
+        ttk.Button(toolbar, text='Kopiuj zrzut', command=self.copy_screenshot).pack(side='left', padx=(6, 0))
         ttk.Button(toolbar, text='Ustawienia', command=self.settings).pack(side='left', padx=6)
         self.control = tk.BooleanVar(value=True)
         ttk.Checkbutton(toolbar, text='Sterowanie', variable=self.control, command=self.release).pack(side='right')
@@ -263,6 +265,16 @@ class App:
             initialfile=time.strftime('EtherPocket-%Y%m%d-%H%M%S.png'), filetypes=[('PNG', '*.png')])
         if path:
             self.last_image.save(path); self.status.set('Zapisano: '+path)
+
+    def copy_screenshot(self):
+        if self.last_image is None:
+            messagebox.showinfo('Kopiuj zrzut', 'Najpierw połącz się z telefonem.'); return
+        try:
+            copy_image(self.last_image, self.root.winfo_id())
+        except OSError as error:
+            messagebox.showerror('Kopiuj zrzut', 'Nie udało się skopiować obrazu do schowka. Spróbuj ponownie.\n'+str(error))
+            return
+        self.status.set('Skopiowano zrzut ekranu do schowka.')
 
     def settings(self):
         window = tk.Toplevel(self.root); window.title('Połączenie z EtherPocket'); window.resizable(False, False)

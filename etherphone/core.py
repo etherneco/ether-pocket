@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS people(
  favourite INTEGER NOT NULL DEFAULT 0, recent REAL);
 CREATE TABLE IF NOT EXISTS numbers(
  number TEXT PRIMARY KEY, contact TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS numbers_contact ON numbers(contact,number);
 '''
 
 class Contacts:
@@ -68,15 +69,28 @@ class Contacts:
         self.db.executescript(CONTACT_SCHEMA)
 
     def list(self, search='', limit=300):
-        rows = self.db.execute('''SELECT * FROM people p WHERE name LIKE ? OR notes LIKE ?
+        rows = self.db.execute(
+            '''SELECT * FROM people p WHERE name LIKE ? OR notes LIKE ?
             OR EXISTS(SELECT 1 FROM numbers n WHERE n.contact=p.id AND n.number LIKE ?)
-            ORDER BY favourite DESC,name COLLATE NOCASE LIMIT ?''', ['%'+search+'%']*3+[limit])
-        result = []
-        for row in rows:
-            item = dict(row)
-            item['numbers'] = [r[0] for r in self.db.execute('SELECT number FROM numbers WHERE contact=? ORDER BY number', (row['id'],))]
+            ORDER BY favourite DESC,name COLLATE NOCASE LIMIT ?''',
+            ['%' + search + '%'] * 3 + [limit],
+        )
+        result = [dict(row) for row in rows]
+        contacts = {item['id']: item for item in result}
+        for item in result:
+            item['numbers'] = []
             item['emails'] = json.loads(item['emails'])
-            result.append(item)
+        # Keep exports with limit=-1 compatible with SQLite's parameter limit.
+        ids = list(contacts)
+        for start in range(0, len(ids), 500):
+            batch = ids[start : start + 500]
+            placeholders = ','.join('?' for _ in batch)
+            numbers = self.db.execute(
+                f'SELECT contact,number FROM numbers WHERE contact IN ({placeholders}) ORDER BY number',
+                batch,
+            )
+            for contact, value in numbers:
+                contacts[contact]['numbers'].append(value)
         return result
 
     def lookup(self, value):

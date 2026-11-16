@@ -15,6 +15,43 @@ class PhoneTests(unittest.TestCase):
         self.contacts.db.close();self.history.db.close();self.tmp.cleanup()
     def observe(self,state,direction=2,reason=0,key='call'):
         self.manager.observe(key,{'State':state,'StateReason':reason,'Direction':direction,'Number':'+441234567890'})
+    def test_contact_list_batches_numbers_preserving_order_and_empty_contacts(self):
+        favourite = self.contacts.save(
+            {
+                'name': 'Zoe',
+                'numbers': ['+44222222', '+44111111'],
+                'favourite': True,
+                'emails': ['z@example.test'],
+            }
+        )
+        empty = self.contacts.save({'name': 'Ada', 'numbers': []})
+        self.contacts.save({'name': 'Other', 'numbers': ['+44333333']})
+        queries = []
+        self.contacts.db.set_trace_callback(queries.append)
+        try:
+            rows = self.contacts.list(limit=2)
+        finally:
+            self.contacts.db.set_trace_callback(None)
+        self.assertEqual([r['id'] for r in rows], [favourite, empty])
+        self.assertEqual(rows[0]['numbers'], ['+44111111', '+44222222'])
+        self.assertEqual(rows[0]['emails'], ['z@example.test'])
+        self.assertEqual(rows[1]['numbers'], [])
+        self.assertEqual(len(queries), 2)
+        self.assertEqual(self.contacts.list('+44333333')[0]['name'], 'Other')
+        self.assertEqual(self.contacts.list('missing'), [])
+    def test_unlimited_contacts_cross_batch_boundary(self):
+        with self.contacts.db:
+            self.contacts.db.executemany(
+                'INSERT INTO people(id,name) VALUES(?,?)',
+                ((str(i), f'Contact {i:04}') for i in range(505)),
+            )
+            self.contacts.db.executemany(
+                'INSERT INTO numbers(number,contact) VALUES(?,?)',
+                ((f'+441{i:06}', str(i)) for i in range(505)),
+            )
+        rows = self.contacts.list(limit=-1)
+        self.assertEqual(len(rows), 505)
+        self.assertEqual(rows[-1]['numbers'], ['+441000504'])
     def test_numbers_and_emergency_preservation(self):
         self.assertEqual(number('+44 (123) 456-7890'),'+441234567890')
         self.assertEqual(number('999'),'999');self.assertEqual(number('112'),'112')

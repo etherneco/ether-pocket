@@ -43,7 +43,8 @@ class DiagnosticProvider(HardwareProvider):
     def status(self):
         device = self.path('/sys/bus/platform/devices/soc:goodix_fp')
         try:
-            compatible = (device/'of_node/compatible').read_bytes()[:256].split(b'\0')
+            with (device/'of_node/compatible').open('rb') as source:
+                compatible = source.read(256).split(b'\0')
         except OSError:
             compatible = []
         detected = b'goodix,fingerprint' in compatible

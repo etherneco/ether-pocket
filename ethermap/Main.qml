@@ -13,7 +13,14 @@ ApplicationWindow {
  property var settings:s.settings||({})
  property var position:s.position||({})
  property var manual:s.manual||({})
- property var region:{let rows=s.regions||[];let wanted=settings.region||"auto";if(wanted==="online")return null;return rows.find(r=>r.id===wanted)||rows.find(r=>r.name.indexOf("OpenStreetMap")>=0)||rows[0]||null}
+ property var region:{
+  let rows=s.regions||[];let wanted=settings.region||"auto";
+  if(wanted==="online")return null;
+  if(wanted==="auto"&&settings.onlineTiles&&position.latitude!==undefined){
+   return rows.find(r=>{let b=(r.bounds||"").split(',').map(Number);return r.maxZoom>=12&&b.length===4&&position.longitude>=b[0]&&position.longitude<=b[2]&&position.latitude>=b[1]&&position.latitude<=b[3]})||null;
+  }
+  return rows.find(r=>r.id===wanted)||rows.find(r=>r.name.indexOf("OpenStreetMap")>=0)||rows[0]||null;
+ }
  property string centredRegionId:""
  property bool online:!!settings.onlineTiles
  property bool follow:false
@@ -42,7 +49,7 @@ ApplicationWindow {
  onActiveChanged:Maps.send("focus",{active:active})
  onZoomChanged:Qt.callLater(reposition)
  onRegionChanged:{let id=region?region.id:"";if(id!==centredRegionId){centredRegionId=id;if(region){let b=(region.bounds||"").split(',').map(Number);zoom=Math.max(region.minZoom,Math.min(region.maxZoom,16));if(b.length===4)centre((b[1]+b[3])/2,(b[0]+b[2])/2)}}}
- onPositionChanged:{if(position.timestamp!==lastStamp&&position.latitude!==undefined){lastStamp=position.timestamp;if(follow)centre(position.latitude,position.longitude)}}
+ onPositionChanged:{if(position.timestamp!==lastStamp&&position.latitude!==undefined){if(lastStamp===0&&follow&&online&&position.accuracy>=1000)zoom=12;lastStamp=position.timestamp;if(follow)centre(position.latitude,position.longitude)}}
  Connections {target:Maps;function onChanged(){lines.requestPaint()}}
  Component.onCompleted:Qt.callLater(reposition)
 

@@ -91,6 +91,19 @@ def identity(address_file):
     return address
 
 
+VALIDATED_KERNEL_BUILDS = {
+    '#6 SMP PREEMPT Thu Oct 15 02:24:35 BST 2026',
+    '#7 SMP PREEMPT Tue Nov 10 19:20:14 GMT 2026',
+}
+
+
+def validate_kernel(release, version, config):
+    if release != '4.14.117-perf' or version not in VALIDATED_KERNEL_BUILDS:
+        raise RuntimeError('This kernel build has not been validated')
+    if hashlib.sha256(config).hexdigest() != '7f2a8e023daf9912f45086a00b699d7cefaf7746718c24d952c2a4329868a01b':
+        raise RuntimeError('Kernel configuration differs from the validated module build')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true')
@@ -98,10 +111,8 @@ def main():
     parser.add_argument('--speed', type=int, choices=[115200, 3000000], default=3000000)
     parser.add_argument('--duration', type=int, default=0, help='Stop after this many seconds; 0 means service lifetime')
     args = parser.parse_args()
-    if os.uname().release != '4.14.117-perf' or os.uname().version != '#6 SMP PREEMPT Thu Oct 15 02:24:35 BST 2026':
-        raise RuntimeError('This kernel build has not been validated')
-    if hashlib.sha256(gzip.open('/proc/config.gz', 'rb').read()).hexdigest() != '7f2a8e023daf9912f45086a00b699d7cefaf7746718c24d952c2a4329868a01b':
-        raise RuntimeError('Kernel configuration differs from the validated module build')
+    with gzip.open('/proc/config.gz', 'rb') as config:
+        validate_kernel(os.uname().release, os.uname().version, config.read())
     if args.check_kernel:
         print('Validated running kernel build and configuration.')
         return

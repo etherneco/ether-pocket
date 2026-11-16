@@ -43,3 +43,5 @@ manifest = dict(width=1440,height=3120,stride=5760,format='DRM_FORMAT_XRGB8888',
                 options=['etherPocket','Android 10'])
 (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
 print('Boot-menu assets created:',out)
+import runpy
+runpy.run_path(str(root/'scripts/build-startup-splash.py'))

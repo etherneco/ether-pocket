@@ -111,6 +111,7 @@ class Engine:
         self.db.execute('PRAGMA journal_mode=DELETE')
         self.db.execute('PRAGMA secure_delete=ON')
         self.db.execute('CREATE TABLE IF NOT EXISTS records (id INTEGER PRIMARY KEY, stamp REAL NOT NULL, document TEXT NOT NULL)')
+        self.db.execute('CREATE INDEX IF NOT EXISTS records_stamp ON records(stamp)')
         self.db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, document TEXT NOT NULL)')
         self.config = json.loads(json.dumps(DEFAULTS))
         saved = self.db.execute("SELECT document FROM settings WHERE key='config'").fetchone()

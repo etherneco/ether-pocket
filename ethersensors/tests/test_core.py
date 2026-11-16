@@ -54,6 +54,17 @@ class DiscoveryTests(Fixture):
  def test_pressure_si_conversion(self):
   self.device({'in_pressure_input':101.325});r=self.provider.discover()[0]
   self.assertAlmostEqual(self.provider.sample(r['id'])['values'][0],101325)
+ def test_processed_input_takes_precedence_and_ignores_raw_calibration(self):
+  self.device({'in_illuminance_input':25,'in_illuminance_raw':100,
+               'in_illuminance_scale':'invalid','in_illuminance_offset':'invalid'})
+  row=self.provider.discover()[0]
+  self.assertTrue(row['measurementAvailable'])
+  self.assertEqual(self.provider.sample(row['id'])['values'],[25.])
+ def test_device_name_is_shared_across_multiple_sensor_types(self):
+  self.device({'name':'Combined sensor','in_illuminance_input':10,'in_pressure_input':101.325})
+  rows=self.provider.discover()
+  self.assertEqual({row['type'] for row in rows},{'ambient_light','barometer'})
+  self.assertTrue(all(row['name']=='Combined sensor' for row in rows))
  def test_nan_and_infinite_rejected(self):
   for value in ('NaN','inf','-inf'):
    with self.assertRaises(ValueError):finite(value)

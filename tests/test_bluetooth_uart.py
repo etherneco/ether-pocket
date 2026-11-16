@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('uart', Path(__file__).resolve().parents[1]/'scripts/etherbluetooth-uart.py')
 uart = importlib.util.module_from_spec(spec)
@@ -12,6 +13,20 @@ spec.loader.exec_module(uart)
 
 
 class UartTests(unittest.TestCase):
+    def test_only_validated_kernel_builds_and_config_are_accepted(self):
+        digest = '7f2a8e023daf9912f45086a00b699d7cefaf7746718c24d952c2a4329868a01b'
+        with patch.object(uart.hashlib, 'sha256') as sha:
+            sha.return_value.hexdigest.return_value = digest
+            for version in uart.VALIDATED_KERNEL_BUILDS:
+                uart.validate_kernel('4.14.117-perf', version, b'config')
+            with self.assertRaisesRegex(RuntimeError, 'build'):
+                uart.validate_kernel('4.14.117-perf', '#8 unknown', b'config')
+            with self.assertRaisesRegex(RuntimeError, 'build'):
+                uart.validate_kernel('6.1.0', next(iter(uart.VALIDATED_KERNEL_BUILDS)), b'config')
+            sha.return_value.hexdigest.return_value = 'different'
+            with self.assertRaisesRegex(RuntimeError, 'configuration'):
+                uart.validate_kernel('4.14.117-perf', next(iter(uart.VALIDATED_KERNEL_BUILDS)), b'config')
+
     def test_vendor_completion_with_zero_opcode(self):
         host, controller = socket.socketpair()
         with host, controller:
