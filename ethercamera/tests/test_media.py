@@ -8,6 +8,16 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from core import CameraError,Library,Preferences,UsageHistory
 
 class MediaTests(unittest.TestCase):
+    def test_thumbnail_rejects_other_formats_with_photo_names(self):
+        from PIL import Image, UnidentifiedImageError
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Library(Path(tmp) / 'media')
+            ref, path = library.allocate('.png')
+            Image.new('RGB', (8, 8)).save(path, format='GIF')
+            library.commit(ref, '.png', {})
+            with self.assertRaises(UnidentifiedImageError):
+                library.thumbnail(ref)
+
     def test_bounded_persisted_history_omits_sensitive_context(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'usage.json';history=UsageHistory(path)

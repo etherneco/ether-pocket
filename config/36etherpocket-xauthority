@@ -1,0 +1,4 @@
+# Sourced after Debian's 35x11-common_xhost-local in an X11 session.
+if command -v xhost >/dev/null 2>&1; then
+    xhost "-si:localuser:$(id -un)" >/dev/null
+fi

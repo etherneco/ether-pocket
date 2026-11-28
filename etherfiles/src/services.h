@@ -32,7 +32,7 @@ public:
   QVariantList removable() const { return m_removable; }
   QVariantMap preview() const { return m_preview; }
   QString message() const { return m_message; }
-  Q_INVOKABLE void inspect(const QString &uri);
+  Q_INVOKABLE void inspect(const QString &uri, bool previewContents = true);
   Q_INVOKABLE void hash(const QString &uri, bool sha512 = false);
   Q_INVOKABLE void open(const QString &uri);
   Q_INVOKABLE QVariantList applications(const QString &uri) const;

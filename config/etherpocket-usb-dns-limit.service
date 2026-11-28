@@ -1,0 +1,16 @@
+[Unit]
+Description=Bound concurrent TCP DNS connections from EtherPocket USB
+After=local-fs.target
+Before=etherpocket-usb-debug.service
+ConditionPathExists=/var/lib/ethershare/usb-migration/dnsmasq.conf
+ConditionPathIsExecutable=/usr/sbin/iptables-legacy
+ConditionPathIsExecutable=/usr/sbin/ip6tables-legacy
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/etherpocket-usb-dns-limit start
+ExecStop=/usr/local/sbin/etherpocket-usb-dns-limit stop
+
+[Install]
+WantedBy=multi-user.target

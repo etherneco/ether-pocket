@@ -1,0 +1,22 @@
+#!/usr/bin/python3 -I
+"""Bound the resources of document jobs launched through the local psutils commands."""
+import os
+from pathlib import Path
+import resource
+import sys
+
+
+def limit(kind, soft_cap, hard_cap):
+    soft, hard = resource.getrlimit(kind)
+    hard = hard_cap if hard == resource.RLIM_INFINITY else min(hard, hard_cap)
+    soft = soft_cap if soft == resource.RLIM_INFINITY else min(soft, soft_cap)
+    resource.setrlimit(kind, (min(soft, hard), hard))
+
+
+command = Path(sys.argv[0]).name
+if command not in {'psbook', 'psjoin', 'psnup', 'psresize', 'psselect', 'pstops'}:
+    sys.exit('Use the installed psutils command name')
+limit(resource.RLIMIT_AS, 1024**3, 1024**3)
+limit(resource.RLIMIT_CPU, 120, 125)
+limit(resource.RLIMIT_CORE, 0, 0)
+os.execv('/usr/bin/setpriv', ['setpriv', '--no-new-privs', '--', '/usr/bin/' + command, *sys.argv[1:]])

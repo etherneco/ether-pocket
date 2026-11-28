@@ -59,8 +59,13 @@ def verify_envelope(envelope, keys, project, channel, device):
         for field in ('architecture', 'distribution', 'distribution_major', 'device_family', 'kernel_abi'):
             if m['compatibility'][field] != device.get(field):
                 raise Rejected('Incompatible ' + field)
-        if m.get('dependencies') and not isinstance(m['dependencies'], dict):
+        dependencies = m.get('dependencies', {})
+        if not isinstance(dependencies, dict):
             raise Rejected('Dependencies must map package names to minimum Debian versions')
+        for package, minimum in dependencies.items():
+            identifier(package)
+            if not isinstance(minimum, str) or not re.fullmatch(r'[0-9][A-Za-z0-9.+:~-]*', minimum):
+                raise Rejected('Invalid minimum Debian version')
         return m
     except (KeyError, TypeError, InvalidSignature, ValueError) as e:
         if isinstance(e, Rejected): raise

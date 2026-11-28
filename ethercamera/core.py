@@ -1,5 +1,7 @@
 """Camera policy and private, camera-owned media. No hardware side effects on import."""
 import datetime
+from contextlib import contextmanager
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +10,26 @@ import time
 import uuid
 
 class CameraError(RuntimeError): pass
+
+MAX_PHOTO_BYTES = 128 * 1024 * 1024
+
+@contextmanager
+def open_photo(source):
+    from PIL import Image
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        if memoryview(source).nbytes > MAX_PHOTO_BYTES:
+            raise CameraError('Encoded image too large')
+        stream = io.BytesIO(source)
+    else:
+        stream = Path(source).open('rb')
+    with stream:
+        if stream.seek(0, os.SEEK_END) > MAX_PHOTO_BYTES:
+            raise CameraError('Encoded image too large')
+        stream.seek(0)
+        with Image.open(stream, formats=('JPEG', 'PNG')) as image:
+            if image.width * image.height > 24_000_000:
+                raise CameraError('Image too large')
+            yield image
 
 def atomic_json(path, data):
     import tempfile
@@ -186,8 +208,7 @@ class Library:
         return data
 
     def thumbnail(self, ref):
-        import io
-        from PIL import Image,ImageOps
+        from PIL import ImageOps
         p,data=self.get(ref)
         folder=self.root/'.thumbnails'
         if folder.is_symlink():raise CameraError('Symlink thumbnail directory forbidden')
@@ -197,8 +218,7 @@ class Library:
         if target.exists() and target.stat().st_size<1024*1024 and target.stat().st_mtime_ns>=p.stat().st_mtime_ns:
             return target.read_bytes()
         if data['suffix'] in ('.jpg','.png'):
-            with Image.open(p) as image:
-                if image.width*image.height>24_000_000:raise CameraError('Image too large')
+            with open_photo(p) as image:
                 image=ImageOps.exif_transpose(image).convert('RGB');image.thumbnail((320,320))
                 stream=io.BytesIO();image.save(stream,'JPEG',quality=80);payload=stream.getvalue()
         elif data['suffix']=='.mp4':
@@ -279,12 +299,12 @@ def manual_code(format, text):
 class Scanner:
     def __init__(self): self.seen={}
     def decode(self, jpeg, continuous=False):
-        import io
         import zxingcpp
-        from PIL import Image
         results=[];now=time.monotonic()
         self.seen={k:v for k,v in self.seen.items() if now-v<2}
-        for item in zxingcpp.read_barcodes(Image.open(io.BytesIO(jpeg))):
+        with open_photo(jpeg) as image:
+            codes = zxingcpp.read_barcodes(image)
+        for item in codes:
             if not item.valid or not item.text or len(item.text)>8192:continue
             key=(str(item.format),item.text)
             if continuous and key in self.seen:continue

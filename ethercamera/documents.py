@@ -1,10 +1,14 @@
 """Offline document processing; explicit media references only, run on worker thread."""
+from core import open_photo
+
 def process(image_bytes, corners=None, grayscale=True, rotation=0):
     import cv2
     import numpy as np
     if rotation not in (0,90,180,270):raise ValueError('Rotation must be a right angle')
-    img=cv2.imdecode(np.frombuffer(image_bytes,dtype=np.uint8),cv2.IMREAD_COLOR)
-    if img is None:raise ValueError('Invalid image')
+    from PIL import ImageOps
+    with open_photo(image_bytes) as image:
+        rgb = np.asarray(ImageOps.exif_transpose(image).convert('RGB'))
+    img = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     h,w=img.shape[:2]
     if w*h>24_000_000:raise ValueError('Document too large')
     gray=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
@@ -33,12 +37,16 @@ def process(image_bytes, corners=None, grayscale=True, rotation=0):
     return data.tobytes(),dict(width=img.shape[1],height=img.shape[0],edgesDetected=detected)
 
 def export_pdf(pages, target):
-    import io
-    from PIL import Image
     if not 1<=len(pages)<=20:raise ValueError('Use 1 to 20 pages')
     images=[]
     try:
-        for data in pages:images.append(Image.open(io.BytesIO(data)).convert('RGB'))
+        pixels = 0
+        for page in pages:
+            with open_photo(page) as image:
+                pixels += image.width * image.height
+                if pixels > 64_000_000:
+                    raise ValueError('Combined PDF pages too large')
+                images.append(image.convert('RGB'))
         images[0].save(target,'PDF',save_all=True,append_images=images[1:],resolution=150)
     finally:
         for img in images:img.close()

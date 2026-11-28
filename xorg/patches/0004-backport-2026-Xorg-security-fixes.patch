@@ -1,0 +1,622 @@
+diff --git a/Xext/xres.c b/Xext/xres.c
+index 3543298..1eb9c6b 100644
+--- a/Xext/xres.c
++++ b/Xext/xres.c
+@@ -579,6 +579,8 @@ ProcXResQueryClientIds (ClientPtr client)
+     InitConstructClientIdCtx(&ctx);
+ 
+     REQUEST_AT_LEAST_SIZE(xXResQueryClientIdsReq);
++    if (stuff->numSpecs > UINT32_MAX / sizeof(specs[0]))
++        return BadLength;
+     REQUEST_FIXED_SIZE(xXResQueryClientIdsReq,
+                        stuff->numSpecs * sizeof(specs[0]));
+ 
+@@ -1045,10 +1047,24 @@ SProcXResQueryClientPixmapBytes(ClientPtr client)
+ static int _X_COLD
+ SProcXResQueryClientIds (ClientPtr client)
+ {
++    int i;
++    xXResClientIdSpec *specs;
++
+     REQUEST(xXResQueryClientIdsReq);
+ 
+     REQUEST_AT_LEAST_SIZE (xXResQueryClientIdsReq);
+     swapl(&stuff->numSpecs);
++    if (stuff->numSpecs > UINT32_MAX / sizeof(*specs))
++        return BadLength;
++    REQUEST_FIXED_SIZE(xXResQueryClientIdsReq,
++                       stuff->numSpecs * sizeof(xXResClientIdSpec));
++
++    specs = (xXResClientIdSpec *) (stuff + 1);
++    for (i = 0; i < stuff->numSpecs; i++) {
++        swapl(&specs[i].client);
++        swapl(&specs[i].mask);
++    }
++
+     return ProcXResQueryClientIds(client);
+ }
+ 
+@@ -1064,6 +1080,8 @@ SProcXResQueryResourceBytes (ClientPtr client)
+ 
+     REQUEST_AT_LEAST_SIZE(xXResQueryResourceBytesReq);
+     swapl(&stuff->numSpecs);
++    if (stuff->numSpecs > UINT32_MAX / sizeof(specs[0]))
++        return BadLength;
+     REQUEST_FIXED_SIZE(xXResQueryResourceBytesReq,
+                        stuff->numSpecs * sizeof(specs[0]));
+ 
+diff --git a/Xext/xtest.c b/Xext/xtest.c
+index 9b55b20..4183c08 100644
+--- a/Xext/xtest.c
++++ b/Xext/xtest.c
+@@ -257,6 +257,12 @@ ProcXTestFakeInput(ClientPtr client)
+                 client->errorValue = dv->first_valuator;
+                 return BadValue;
+             }
++            if (!dv->num_valuators || dv->num_valuators > 6 ||
++                base + dv->num_valuators > dev->valuator->numAxes ||
++                base + dv->num_valuators > MAX_VALUATORS) {
++                client->errorValue = dv->num_valuators;
++                return BadValue;
++            }
+             switch (dv->num_valuators) {
+             case 6:
+                 valuators[base + 5] = dv->valuator5;
+@@ -278,11 +284,6 @@ ProcXTestFakeInput(ClientPtr client)
+ 
+             base += dv->num_valuators;
+             numValuators += dv->num_valuators;
+-
+-            if (firstValuator + numValuators > dev->valuator->numAxes) {
+-                client->errorValue = dv->num_valuators;
+-                return BadValue;
+-            }
+         }
+         type = type - XI_DeviceKeyPress + KeyPress;
+ 
+diff --git a/Xext/xvdisp.c b/Xext/xvdisp.c
+index 5232b37..8220577 100644
+--- a/Xext/xvdisp.c
++++ b/Xext/xvdisp.c
+@@ -853,6 +853,9 @@ ProcXvPutImage(ClientPtr client)
+     height = stuff->height;
+     size = (*pPort->pAdaptor->ddQueryImageAttributes) (pPort, pImage, &width,
+                                                        &height, NULL, NULL);
++    if (size < 0)
++        return BadValue;
++
+     size += sizeof(xvPutImageReq);
+     size = bytes_to_int32(size);
+ 
+@@ -919,7 +922,8 @@ ProcXvShmPutImage(ClientPtr client)
+     size_needed = (*pPort->pAdaptor->ddQueryImageAttributes) (pPort, pImage,
+                                                               &width, &height,
+                                                               NULL, NULL);
+-    if ((size_needed + stuff->offset) > shmdesc->size)
++    if (size_needed < 0 || stuff->offset > shmdesc->size ||
++        (unsigned long) size_needed > shmdesc->size - stuff->offset)
+         return BadAccess;
+ 
+     if ((width < stuff->width) || (height < stuff->height))
+@@ -1002,6 +1006,10 @@ ProcXvQueryImageAttributes(ClientPtr client)
+     size = (*pPort->pAdaptor->ddQueryImageAttributes) (pPort, pImage,
+                                                        &width, &height, offsets,
+                                                        pitches);
++    if (size < 0) {
++        free(offsets);
++        return BadValue;
++    }
+ 
+     rep = (xvQueryImageAttributesReply) {
+         .type = X_Reply,
+diff --git a/Xi/exevents.c b/Xi/exevents.c
+index e161714..6edcbf3 100644
+--- a/Xi/exevents.c
++++ b/Xi/exevents.c
+@@ -2868,9 +2868,8 @@ InputClientGone(WindowPtr pWin, XID id)
+ }
+ 
+ /**
+- * Search for window in each touch trace for each device. Remove the window
+- * and all its subwindows from the trace when found. The initial window
+- * order is preserved.
++ * Search for window in each touch and gesture trace for each device.
++ * Truncate the trace when the window is found.
+  */
+ void
+ WindowGone(WindowPtr win)
+@@ -2881,11 +2880,22 @@ WindowGone(WindowPtr win)
+         TouchClassPtr t = dev->touch;
+         int i;
+ 
+-        if (!t)
+-            continue;
++        if (t) {
++            for (i = 0; i < t->num_touches; i++) {
++                SpritePtr sprite = &t->touches[i].sprite;
++                int j;
++
++                for (j = 0; j < sprite->spriteTraceGood; j++) {
++                    if (sprite->spriteTrace[j] == win) {
++                        sprite->spriteTraceGood = j;
++                        break;
++                    }
++                }
++            }
++        }
+ 
+-        for (i = 0; i < t->num_touches; i++) {
+-            SpritePtr sprite = &t->touches[i].sprite;
++        if (dev->gesture) {
++            SpritePtr sprite = &dev->gesture->gesture.sprite;
+             int j;
+ 
+             for (j = 0; j < sprite->spriteTraceGood; j++) {
+diff --git a/Xi/xibarriers.c b/Xi/xibarriers.c
+index cb336f2..d676ce6 100644
+--- a/Xi/xibarriers.c
++++ b/Xi/xibarriers.c
+@@ -416,6 +416,18 @@ input_constrain_cursor(DeviceIntPtr dev, ScreenPtr screen,
+     InternalEvent *barrier_events = events;
+     DeviceIntPtr master;
+ 
++    /* We cannot know how many events are available in *events, but
++     * we know it all DDX very protbably allocated them with
++     * GetMaximumEventsNum() and fill_pointer_events() may have added one.
++     *
++     * Let's cap at a maximum of 64 barrier events which is way more than
++     * we'll need but low enough that we shouldn't OOB on *events.
++     *
++     * Changing the signatures to get some sz_events in here is an ABI change
++     * through miPointerSetPosition so... weeping face.
++     */
++    const int MAX_BARRIER_EVENTS = 64;
++
+     if (nevents)
+         *nevents = 0;
+ 
+@@ -460,7 +472,6 @@ input_constrain_cursor(DeviceIntPtr dev, ScreenPtr screen,
+         if (pbd->barrier_event_id == pbd->release_event_id)
+             continue;
+ 
+-        ev.type = ET_BarrierHit;
+         barrier_clamp_to_barrier(nearest, dir, &x, &y);
+ 
+         if (barrier_is_vertical(nearest)) {
+@@ -472,19 +483,22 @@ input_constrain_cursor(DeviceIntPtr dev, ScreenPtr screen,
+             current_y = y;
+         }
+ 
+-        ev.flags = 0;
+-        ev.event_id = pbd->barrier_event_id;
+-        ev.barrierid = c->id;
++        if (*nevents < MAX_BARRIER_EVENTS) {
++            ev.type = ET_BarrierHit;
++            ev.flags = 0;
++            ev.event_id = pbd->barrier_event_id;
++            ev.barrierid = c->id;
+ 
+-        ev.dt = new_sequence ? 0 : ms - pbd->last_timestamp;
+-        ev.window = c->window;
+-        pbd->last_timestamp = ms;
++            ev.dt = new_sequence ? 0 : ms - pbd->last_timestamp;
++            ev.window = c->window;
+ 
+-        /* root x/y is filled in later */
++            /* root x/y is filled in later */
+ 
+-        barrier_events->barrier_event = ev;
+-        barrier_events++;
+-        *nevents += 1;
++            barrier_events->barrier_event = ev;
++            barrier_events++;
++            *nevents += 1;
++        }
++        pbd->last_timestamp = ms;
+     }
+ 
+     xorg_list_for_each_entry(c, &cs->barriers, entry) {
+@@ -503,29 +517,31 @@ input_constrain_cursor(DeviceIntPtr dev, ScreenPtr screen,
+             continue;
+ 
+         pbd->hit = FALSE;
++        pbd->last_timestamp = ms;
++        /* If we've left the hit box, this is the
++         * start of a new event ID. */
++        pbd->barrier_event_id++;
+ 
+-        ev.type = ET_BarrierLeave;
++        if (*nevents < MAX_BARRIER_EVENTS) {
++            ev.type = ET_BarrierLeave;
+ 
+-        if (pbd->barrier_event_id == pbd->release_event_id)
+-            flags |= XIBarrierPointerReleased;
++            if (pbd->barrier_event_id == pbd->release_event_id)
++                flags |= XIBarrierPointerReleased;
+ 
+-        ev.flags = flags;
+-        ev.event_id = pbd->barrier_event_id;
+-        ev.barrierid = c->id;
++            ev.flags = flags;
++            ev.event_id = pbd->barrier_event_id;
++            ev.barrierid = c->id;
+ 
+-        ev.dt = ms - pbd->last_timestamp;
+-        ev.window = c->window;
+-        pbd->last_timestamp = ms;
++            ev.dt = ms - pbd->last_timestamp;
++            ev.window = c->window;
+ 
+-        /* root x/y is filled in later */
++            /* root x/y is filled in later */
+ 
+-        barrier_events->barrier_event = ev;
+-        barrier_events++;
+-        *nevents += 1;
++            barrier_events->barrier_event = ev;
++            barrier_events++;
++            *nevents += 1;
++        }
+ 
+-        /* If we've left the hit box, this is the
+-         * start of a new event ID. */
+-        pbd->barrier_event_id++;
+     }
+ 
+  out:
+@@ -557,8 +573,10 @@ CreatePointerBarrierClient(ClientPtr client,
+     int size;
+     int i;
+     struct PointerBarrierClient *ret;
++    struct PointerBarrierClient *counter;
+     CARD16 *in_devices;
+     DeviceIntPtr dev;
++    size_t nbarriers = 0;
+ 
+     size = sizeof(*ret) + sizeof(DeviceIntPtr) * stuff->num_devices;
+     ret = malloc(size);
+@@ -578,6 +596,16 @@ CreatePointerBarrierClient(ClientPtr client,
+     screen = pWin->drawable.pScreen;
+     cs = GetBarrierScreen(screen);
+ 
++    /* Only allow for a maximum of 32 barriers to be created. This
++     * should be more than enough and prevents issues in
++     * input_constrain_cursor, see MAX_BARRIER_EVENTS in that
++     * function */
++    xorg_list_for_each_entry(counter, &cs->barriers, entry) {
++        nbarriers++;
++        if (nbarriers >= 32)
++            return BadAlloc;
++    }
++
+     ret->screen = screen;
+     ret->window = stuff->window;
+     ret->num_devices = stuff->num_devices;
+diff --git a/Xi/xipassivegrab.c b/Xi/xipassivegrab.c
+index 896233b..51fe34c 100644
+--- a/Xi/xipassivegrab.c
++++ b/Xi/xipassivegrab.c
+@@ -46,6 +46,10 @@
+ #include "misc.h"
+ #include "inpututils.h"
+ 
++#define AllModifiersMask ( \
++	ShiftMask | LockMask | ControlMask | Mod1Mask | Mod2Mask | \
++	Mod3Mask | Mod4Mask | Mod5Mask )
++
+ int _X_COLD
+ SProcXIPassiveGrabDevice(ClientPtr client)
+ {
+@@ -347,6 +351,14 @@ ProcXIPassiveUngrabDevice(ClientPtr client)
+     if (rc != Success)
+         return rc;
+ 
++    modifiers = (uint32_t *) &stuff[1];
++    for (i = 0; i < stuff->num_modifiers; i++, modifiers++) {
++        if (*modifiers != XIAnyModifier && (*modifiers & ~AllModifiersMask)) {
++            client->errorValue = *modifiers;
++            return BadValue;
++        }
++    }
++
+     mod_dev = (IsFloating(dev)) ? dev : GetMaster(dev, MASTER_KEYBOARD);
+ 
+     tempGrab = AllocGrab(NULL);
+diff --git a/dix/devices.c b/dix/devices.c
+index 5f6d32e..63bb590 100644
+--- a/dix/devices.c
++++ b/dix/devices.c
+@@ -1160,6 +1160,40 @@ UndisplayDevices(void)
+         screen->DisplayCursor(dev, screen, NullCursor);
+ }
+ 
++static Bool
++GrabReferencesDevice(void *value, XID id, void *cdata)
++{
++    GrabPtr grab = value;
++    DeviceIntPtr dev = cdata;
++
++    return grab->device == dev || grab->modifierDevice == dev;
++}
++
++/**
++ * Remove all passive grabs that reference the given device, either as
++ * the grabbed device or as the modifier device. This must be called
++ * before the device is freed to avoid dangling pointers in GrabRec.
++ */
++static void
++RemovePassiveGrabsForDevice(DeviceIntPtr dev)
++{
++    int i;
++
++    for (i = 0; i < currentMaxClients; i++) {
++        GrabPtr grab;
++
++        if (!clients[i])
++            continue;
++
++        while ((grab = LookupClientResourceComplex(clients[i],
++                                                   RT_PASSIVEGRAB,
++                                                   GrabReferencesDevice,
++                                                   dev))) {
++            FreeResource(grab->resource, RT_NONE);
++        }
++    }
++}
++
+ /**
+  * Remove a device from the device list, closes it and thus frees all
+  * resources.
+@@ -1199,6 +1233,8 @@ RemoveDevice(DeviceIntPtr dev, BOOL sendevent)
+         flags[dev->id] = XIDeviceDisabled;
+     }
+ 
++    RemovePassiveGrabsForDevice(dev);
++
+     input_lock();
+ 
+     prev = NULL;
+diff --git a/glamor/glamor_xv.c b/glamor/glamor_xv.c
+index dbb4905..2a02e4c 100644
+--- a/glamor/glamor_xv.c
++++ b/glamor/glamor_xv.c
+@@ -259,7 +259,7 @@ glamor_xv_query_image_attributes(int id,
+                                  unsigned short *w, unsigned short *h,
+                                  int *pitches, int *offsets)
+ {
+-    int size = 0, tmp;
++    int64_t size = 0, tmp;
+ 
+     if (offsets)
+         offsets[0] = 0;
+@@ -272,6 +272,8 @@ glamor_xv_query_image_attributes(int id,
+         if (pitches)
+             pitches[0] = size;
+         size *= *h;
++        if (size > INT_MAX)
++            return -1;
+         if (offsets)
+             offsets[1] = size;
+         tmp = ALIGN(*w >> 1, 4);
+@@ -279,6 +281,8 @@ glamor_xv_query_image_attributes(int id,
+             pitches[1] = pitches[2] = tmp;
+         tmp *= (*h >> 1);
+         size += tmp;
++        if (size > INT_MAX)
++            return -1;
+         if (offsets)
+             offsets[2] = size;
+         size += tmp;
+@@ -290,6 +294,8 @@ glamor_xv_query_image_attributes(int id,
+         if (pitches)
+             pitches[0] = size;
+         size *= *h;
++        if (size > INT_MAX)
++            return -1;
+         if (offsets)
+             offsets[1] = offsets[2] = size;
+         tmp = ALIGN(*w, 4);
+@@ -299,6 +305,8 @@ glamor_xv_query_image_attributes(int id,
+         size += tmp;
+         break;
+     }
++    if (size > INT_MAX)
++        return -1;
+     return size;
+ }
+ 
+diff --git a/glx/glxcmds.c b/glx/glxcmds.c
+index 8a13e34..2085f3e 100644
+--- a/glx/glxcmds.c
++++ b/glx/glxcmds.c
+@@ -2190,6 +2190,9 @@ __glXDisp_RenderLarge(__GLXclientState * cl, GLbyte * pc)
+             return BadLength;
+         }
+ 
++        if (dataBytes > cmdlen)
++            return BadLength;
++
+         /*
+          ** Make enough space in the buffer, then copy the entire request.
+          */
+diff --git a/hw/xfree86/modes/xf86EdidModes.c b/hw/xfree86/modes/xf86EdidModes.c
+index 1ac5738..d492ff9 100644
+--- a/hw/xfree86/modes/xf86EdidModes.c
++++ b/hw/xfree86/modes/xf86EdidModes.c
+@@ -1125,14 +1125,16 @@ handle_detailed_monset(struct detailed_monitor_section *det_mon, void *data)
+     switch (det_mon->type) {
+     case DS_RANGES:
+         if (!p->have_hsync) {
+-            if (!p->Monitor->nHsync)
+-                xf86DrvMsg(scrnIndex, X_INFO,
+-                           "Using EDID range info for horizontal sync\n");
+-            p->Monitor->hsync[p->Monitor->nHsync].lo =
+-                det_mon->section.ranges.min_h;
+-            p->Monitor->hsync[p->Monitor->nHsync].hi =
+-                det_mon->section.ranges.max_h;
+-            p->Monitor->nHsync++;
++            if (p->Monitor->nHsync < MAX_HSYNC) {
++                if (!p->Monitor->nHsync)
++                    xf86DrvMsg(scrnIndex, X_INFO,
++                               "Using EDID range info for horizontal sync\n");
++                p->Monitor->hsync[p->Monitor->nHsync].lo =
++                    det_mon->section.ranges.min_h;
++                p->Monitor->hsync[p->Monitor->nHsync].hi =
++                    det_mon->section.ranges.max_h;
++                p->Monitor->nHsync++;
++            }
+         }
+         else {
+             xf86DrvMsg(scrnIndex, X_INFO,
+@@ -1140,14 +1142,16 @@ handle_detailed_monset(struct detailed_monitor_section *det_mon, void *data)
+         }
+ 
+         if (!p->have_vrefresh) {
+-            if (!p->Monitor->nVrefresh)
+-                xf86DrvMsg(scrnIndex, X_INFO,
+-                           "Using EDID range info for vertical refresh\n");
+-            p->Monitor->vrefresh[p->Monitor->nVrefresh].lo =
+-                det_mon->section.ranges.min_v;
+-            p->Monitor->vrefresh[p->Monitor->nVrefresh].hi =
+-                det_mon->section.ranges.max_v;
+-            p->Monitor->nVrefresh++;
++            if (p->Monitor->nVrefresh < MAX_VREFRESH) {
++                if (!p->Monitor->nVrefresh)
++                    xf86DrvMsg(scrnIndex, X_INFO,
++                               "Using EDID range info for vertical refresh\n");
++                p->Monitor->vrefresh[p->Monitor->nVrefresh].lo =
++                    det_mon->section.ranges.min_v;
++                p->Monitor->vrefresh[p->Monitor->nVrefresh].hi =
++                    det_mon->section.ranges.max_v;
++                p->Monitor->nVrefresh++;
++            }
+         }
+         else {
+             xf86DrvMsg(scrnIndex, X_INFO,
+diff --git a/include/xkbstr.h b/include/xkbstr.h
+index 8a9f01c..fa52fa4 100644
+--- a/include/xkbstr.h
++++ b/include/xkbstr.h
+@@ -311,8 +311,8 @@ typedef struct _XkbControls {
+                                   XkbAX_NeedOption((c), (w)))
+ 
+ typedef struct _XkbServerMapRec {
+-    unsigned short num_acts;
+-    unsigned short size_acts;
++    unsigned int num_acts;
++    unsigned int size_acts;
+     XkbAction *acts;
+ 
+     XkbBehavior *behaviors;
+@@ -345,8 +345,8 @@ typedef struct _XkbClientMapRec {
+     unsigned char num_types;
+     XkbKeyTypePtr types;
+ 
+-    unsigned short size_syms;
+-    unsigned short num_syms;
++    unsigned int size_syms;
++    unsigned int num_syms;
+     KeySym *syms;
+     XkbSymMapPtr key_sym_map;
+ 
+diff --git a/present/present_notify.c b/present/present_notify.c
+index 00b3b68..805a45d 100644
+--- a/present/present_notify.c
++++ b/present/present_notify.c
+@@ -30,14 +30,14 @@
+ void
+ present_clear_window_notifies(WindowPtr window)
+ {
+-    present_notify_ptr          notify;
++    present_notify_ptr          notify, tmp;
+     present_window_priv_ptr     window_priv = present_window_priv(window);
+ 
+     if (!window_priv)
+         return;
+ 
+-    xorg_list_for_each_entry(notify, &window_priv->notifies, window_list) {
+-        notify->window = NULL;
++    xorg_list_for_each_entry_safe(notify, tmp, &window_priv->notifies, window_list) {
++        present_free_window_notify(notify);
+     }
+ }
+ 
+@@ -48,6 +48,7 @@ present_clear_window_notifies(WindowPtr window)
+ void
+ present_free_window_notify(present_notify_ptr notify)
+ {
++    notify->window = NULL;
+     xorg_list_del(&notify->window_list);
+ }
+ 
+diff --git a/randr/rrproviderproperty.c b/randr/rrproviderproperty.c
+index 0aa35ad..44dfebe 100644
+--- a/randr/rrproviderproperty.c
++++ b/randr/rrproviderproperty.c
+@@ -188,7 +188,7 @@ RRChangeProviderProperty(RRProviderPtr provider, Atom property, Atom type,
+                 RRDestroyProviderProperty(prop);
+             return BadAlloc;
+         }
+-        new_value.size = len;
++        new_value.size = total_len;
+         new_value.type = type;
+         new_value.format = format;
+ 
+@@ -205,7 +205,7 @@ RRChangeProviderProperty(RRProviderPtr provider, Atom property, Atom type,
+         case PropModePrepend:
+             new_data = new_value.data;
+             old_data = (void *) (((char *) new_value.data) +
+-                                  (prop_value->size * size_in_bytes));
++                                  (len * size_in_bytes));
+             break;
+         }
+         if (new_data)
+diff --git a/xkb/XKBAlloc.c b/xkb/XKBAlloc.c
+index 18557b8..335fbbd 100644
+--- a/xkb/XKBAlloc.c
++++ b/xkb/XKBAlloc.c
+@@ -148,7 +148,7 @@ XkbAllocNames(XkbDescPtr xkb, unsigned which, int nTotalRG, int nTotalAliases)
+             (!XkbIsLegalKeycode(xkb->max_key_code)) ||
+             (xkb->max_key_code < xkb->min_key_code))
+             return BadValue;
+-        names->keys = calloc((xkb->max_key_code + 1), sizeof(XkbKeyNameRec));
++        names->keys = calloc(MAP_LENGTH, sizeof(XkbKeyNameRec));
+         if (names->keys == NULL)
+             return BadAlloc;
+     }
+diff --git a/xkb/XKBMAlloc.c b/xkb/XKBMAlloc.c
+index 7c516da..8b8730f 100644
+--- a/xkb/XKBMAlloc.c
++++ b/xkb/XKBMAlloc.c
+@@ -386,7 +386,8 @@ XkbResizeKeyType(XkbDescPtr xkb,
+         }
+         if (nResize > 0) {
+             int nextMatch;
+-
++            if (nTotal > INT_MAX / 15)
++                return BadAlloc;
+             xkb->map->size_syms = (nTotal * 15) / 10;
+             newSyms = calloc(xkb->map->size_syms, sizeof(KeySym));
+             if (newSyms == NULL)
+diff --git a/xkb/xkb.c b/xkb/xkb.c
+index fd9e76f..8aece85 100644
+--- a/xkb/xkb.c
++++ b/xkb/xkb.c
+@@ -1809,6 +1809,7 @@ CheckKeySyms(ClientPtr client,
+         wire = (xkbSymMapWireDesc *) &pSyms[wire->nSyms];
+     }
+ 
++    i = req->firstKeySym + req->nKeySyms;
+     map = &xkb->map->key_sym_map[i];
+     for (; i <= (unsigned) xkb->max_key_code; i++, map++) {
+         register int g, nG, w;
+@@ -5294,7 +5295,8 @@ _CheckSetDoodad(char **wire_inout, xkbSetGeometryReq *req,
+             return status;
+         status = _GetCountedString(&wire, client, &doodad->text.font);
+         if (status != Success) {
+-            free (doodad->text.text);
++            free(doodad->text.text);
++            doodad->text.text = NULL;
+             return status;
+         }
+         break;

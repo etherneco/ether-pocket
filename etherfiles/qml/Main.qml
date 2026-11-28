@@ -65,7 +65,7 @@ ApplicationWindow {
     function prompt(action) {promptAction=action;nameField.text=action==="rename"&&activePane.selection.length===1?activePane.selection[0].name:action==="permissions"?"644":action==="archive"?"Archive.zip":"";nameDialog.open()}
     function doPaste() {var clip=Services.paste();if(clip.uris.length)Operations.submit(clip.cut?"move":"copy",clip.uris,activePane.location)}
     function askDelete(action) {if(!activePane.selection.length)return;confirmAction=action;deleteDialog.open()}
-    function inspect(entry) {Services.inspect(entry.uri)}
+    function inspect(entry) {Services.inspect(entry.uri, false)}
     Component.onCompleted: {
         var saved=[];try{saved=JSON.parse(preferences.savedTabs)}catch(e){}
         tabs=saved.length?saved.slice(0,20).filter(t=>t.uri&&typeof t.uri==="string"):[{uri:InitialLocation||Services.home}]

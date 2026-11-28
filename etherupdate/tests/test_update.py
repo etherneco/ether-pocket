@@ -89,6 +89,29 @@ class UpdateTest(unittest.TestCase):
         self.path.write_bytes(b'corrupt')
         with self.assertRaises(Rejected):verify_file(self.path,self.manifest)
 
+    def test_dependency_manifest_types(self):
+        for dependencies in (None, [], '', {'libc6': ''}, {'libc6': 2}):
+            manifest = dict(self.manifest, dependencies=dependencies)
+            with self.subTest(dependencies=dependencies), self.assertRaises(Rejected):
+                verify_envelope(self.envelope(manifest), self.keys, 'test-app', 'Stable', DEVICE)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'requires Debian dpkg')
+    def test_dependency_state_and_minimum(self):
+        from engine import run
+        manifest = dict(self.manifest, dependencies={'libc6': '1.0'})
+        for record, accepted in [('installed ok 1.0-0', True), ('installed ok 1.0~rc1', False),
+                                 ('config-files ok 2.0', False), ('unpacked ok 2.0', False),
+                                 ('installed reinstreq 2.0', False)]:
+            def runner(args):
+                return record if args[0].endswith('/dpkg-query') else run(args)
+            engine = InstallationEngine(self.root / 'components', runner)
+            with self.subTest(record=record):
+                if accepted:
+                    engine.preflight(self.path, manifest, self.policy)
+                else:
+                    with self.assertRaises(Rejected):
+                        engine.preflight(self.path, manifest, self.policy)
+
     @unittest.skipUnless(os.name=='posix','Debian version comparator')
     def test_debian_version_order(self):
         self.assertTrue(newer('1:1.0','9.0'));self.assertTrue(newer('1.0','1.0~rc1'))
