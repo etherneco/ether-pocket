@@ -34,7 +34,7 @@ przez FFmpeg i przyjmuje zdarzenia XTest przez ten sam tunel SSH. Niczego nie
 instaluje w autostarcie telefonu. Zablokowany telefon nadal wymaga odblokowania.
 
 Budowanie ze źródeł:
-  python -m pip install pillow pyinstaller
+  python -m pip install -r etherpocket-control/requirements-build.txt
   powershell -NoProfile -File etherpocket-control\build.ps1
 
 Źródła: app.py, transport.py, agent.py. Testy: test_transport.py.

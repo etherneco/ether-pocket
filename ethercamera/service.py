@@ -1,7 +1,6 @@
 #!/usr/bin/python3
 """Session-owned camera API. All capture is opt-in; D-Bus carries metadata and FDs."""
 import functools
-import io
 import json
 import os
 from pathlib import Path
@@ -11,7 +10,7 @@ import dbus
 import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
-from core import CameraError, Library, Scanner, Sessions, Preferences, UsageHistory, manual_code, options
+from core import CameraError, Library, Scanner, Sessions, Preferences, UsageHistory, manual_code, options, open_photo
 from audio import AudioLease
 from devices import enumerate_devices
 from provider import UvcProvider
@@ -199,9 +198,9 @@ class Service(dbus.service.Object):
         data,w,h=self.provider.frame();suffix='.jpg' if self.settings['format']=='JPEG' else '.png'
         ref,p=self.library.allocate(suffix)
         try:
-            from PIL import Image
-            image=Image.open(io.BytesIO(data));image.load()
-            if image.size!=(w,h):raise CameraError('Frame dimensions disagree')
+            with open_photo(data) as frame:
+                if frame.size!=(w,h):raise CameraError('Frame dimensions disagree')
+                image=frame.copy()
             # Re-encoding discards source EXIF/location. Orientation remains explicitly unknown.
             image.info.clear()
             metadata=b''
@@ -377,7 +376,7 @@ class Service(dbus.service.Object):
         if meta['suffix'] not in ('.jpg','.png'):raise CameraError('Document requires an image')
         def work():
             from documents import process
-            data,details=process(p.read_bytes(),**opts)
+            data,details=process(p,**opts)
             ref,target=self.library.allocate('.png')
             try:
                 target.write_bytes(data)
@@ -397,7 +396,7 @@ class Service(dbus.service.Object):
             from documents import export_pdf
             ref,p=self.library.allocate('.pdf')
             try:
-                export_pdf([p.read_bytes() for p in pages],p)
+                export_pdf(pages,p)
                 return self.library.commit(ref,'.pdf',dict(kind='document'))
             except Exception:p.unlink(missing_ok=True);raise
         return self.submit(work,sender)

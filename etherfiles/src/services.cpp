@@ -27,6 +27,7 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <sys/resource.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #undef signals
 #include <gio/gio.h>
@@ -36,9 +37,10 @@ static bool previewProcess(QProcess &process, const QString &program,
                            int timeout = 6000) {
   process.setChildProcessModifier([] {
     struct rlimit memory{512ULL * 1024 * 1024, 512ULL * 1024 * 1024};
-    setrlimit(RLIMIT_AS, &memory);
     struct rlimit cpu{10, 10};
-    setrlimit(RLIMIT_CPU, &cpu);
+    if (setrlimit(RLIMIT_AS, &memory) || setrlimit(RLIMIT_CPU, &cpu) ||
+        prctl(PR_SET_NO_NEW_PRIVS, 1L, 0L, 0L, 0L))
+      _exit(126);
   });
   process.start(program, arguments);
   if (!process.waitForStarted(1000))
@@ -315,14 +317,14 @@ void Services::cancelTask() {
   if (m_taskCancel)
     *m_taskCancel = true;
 }
-void Services::inspect(const QString &uri) {
+void Services::inspect(const QString &uri, bool previewContents) {
   cancelPreview();
   m_pool.clear();
   auto stop = m_previewCancel = std::make_shared<std::atomic_bool>(false);
   const auto generation = ++m_generation;
   m_preview = {{"name", QUrl(uri).fileName()}, {"uri", uri}, {"loading", true}};
   emit previewChanged();
-  m_pool.start(QRunnable::create([this, uri, generation, stop] {
+  m_pool.start(QRunnable::create([this, uri, generation, stop, previewContents] {
     if (stop->load())
       return;
     QVariantMap result = fileMetadata(uri);
@@ -330,7 +332,7 @@ void Services::inspect(const QString &uri) {
     const QString path = localPath(uri);
     const qint64 size = result["size"].toLongLong();
     const QString mime = result["mime"].toString();
-    if (!path.isEmpty() && !result["directory"].toBool() &&
+    if (previewContents && !path.isEmpty() && !result["directory"].toBool() &&
         !result["symlink"].toBool()) {
       if (mime.startsWith("image/") && size <= 32 * 1024 * 1024) {
         QImageReader reader(path);
@@ -415,15 +417,20 @@ void Services::inspect(const QString &uri) {
           else
             previewProcess(
                 process, "ffmpeg",
-                {"-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
-                 "-threads", "1", "-i", path, "-frames:v", "1", "-vf",
-                 "scale=1024:1024:force_original_aspect_ratio=decrease", "-y",
+                {"-nostdin", "-v", "error", "-filter_threads", "1", "-protocol_whitelist", "file,pipe",
+                 "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts",
+                 "-codec_whitelist", "h264,hevc,mpeg4,mpeg2video,mjpeg,vp8,vp9,av1,libdav1d,libaom-av1",
+                 "-threads", "1", "-i", path, "-map", "0:V:0", "-an", "-sn", "-dn",
+                 "-frames:v", "1", "-vf",
+                 "scale=1024:1024:force_original_aspect_ratio=decrease", "-threads", "1", "-y",
                  image},
                 *stop);
         }
         if (QFile::exists(image)) {
           result["image"] = fileUri(image);
           result["thumbnailPath"] = image;
+        } else if (mime.startsWith("video/")) {
+          result["text"] = "Video thumbnail unavailable. Open the file in your video player to view it.";
         }
       }
     }

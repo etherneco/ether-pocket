@@ -4,7 +4,7 @@ from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import tarfile
-from security import Rejected, atomic, verify_file
+from security import Rejected, atomic, identifier, verify_file
 
 
 def run(args, timeout=30):
@@ -51,10 +51,16 @@ class InstallationEngine:
         verify_file(path,manifest)
         if not newer(manifest['version'],self.installed(policy)):raise Rejected('Downgrade or reinstall refused')
         for package,version in manifest.get('dependencies',{}).items():
-            from security import identifier
             identifier(package)
-            installed=self.run(['/usr/bin/dpkg-query','-W','-f=${Version}',package])
-            if installed != version and not newer(installed,version):raise Rejected('Dependency not satisfied: '+package)
+            record = self.run(['/usr/bin/dpkg-query', '-W', '-f=${db:Status-Status} ${db:Status-Eflag} ${Version}', package])
+            fields = record.split()
+            if len(fields) != 3 or fields[:2] != ['installed', 'ok']:
+                raise Rejected('Dependency not installed and configured: ' + package)
+            self.run(['/usr/bin/dpkg', '--validate-version', version])
+            try:
+                self.run(['/usr/bin/dpkg', '--compare-versions', fields[2], 'ge', version])
+            except Rejected as error:
+                raise Rejected(f'Cannot confirm dependency {package} >= {version} (installed {fields[2]})') from error
         if shutil.disk_usage(self.root).free < max(manifest['size']*3,64*1024**2):raise Rejected('Insufficient installation space')
         if manifest['type']=='deb':
             if not policy.get('manualRecoveryVerified'):raise Rejected('Debian rollback is unavailable; commission a manual recovery plan first')

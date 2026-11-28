@@ -8,6 +8,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QUuid>
 #include <QtTest>
@@ -314,12 +315,38 @@ private slots:
     QTRY_COMPARE_WITH_TIMEOUT(m.rowCount(), 1, 5000);
     QCOMPARE(m.get(0)["name"].toString(), QString("file-2198.txt"));
   }
+  void videoPreviewRequiresExplicitSelection() {
+    if (QStandardPaths::findExecutable("ffmpeg").isEmpty())
+      QSKIP("FFmpeg unavailable");
+    QTemporaryDir dir;
+    const QString path = dir.path() + "/clip.mp4";
+    QCOMPARE(QProcess::execute("ffmpeg", {"-v", "error", "-f", "lavfi", "-i",
+             "color=size=32x32", "-frames:v", "1", "-c:v", "mpeg4", path}), 0);
+    Services services;
+    services.inspect(fileUri(path), false);
+    QTRY_VERIFY(!services.preview()["loading"].toBool());
+    QVERIFY(!services.preview().contains("thumbnailPath"));
+    services.inspect(fileUri(path), true);
+    QTRY_VERIFY_WITH_TIMEOUT(!services.preview()["loading"].toBool(), 10000);
+    QVERIFY(QFileInfo::exists(services.preview()["thumbnailPath"].toString()));
+    const QString other = dir.path() + "/lossless.mkv";
+    QCOMPARE(QProcess::execute("ffmpeg", {"-v", "error", "-f", "lavfi", "-i",
+             "color=size=32x32", "-frames:v", "1", "-c:v", "ffv1", other}), 0);
+    services.inspect(fileUri(other), true);
+    QTRY_VERIFY_WITH_TIMEOUT(!services.preview()["loading"].toBool(), 10000);
+    QVERIFY(!services.preview().contains("thumbnailPath"));
+    QVERIFY(services.preview()["text"].toString().contains("Video thumbnail unavailable"));
+  }
   void imageAndPdfPreviews() {
     QTemporaryDir d;
     QImage image(80, 60, QImage::Format_RGB32);
     image.fill(Qt::blue);
     QVERIFY(image.save(d.path() + "/image.png"));
     Services s;
+    s.inspect(fileUri(d.path() + "/image.png"), false);
+    QTRY_VERIFY(!s.preview()["loading"].toBool());
+    QVERIFY(!s.preview().contains("thumbnailPath"));
+    QVERIFY(!s.preview().contains("dimensions"));
     s.inspect(fileUri(d.path() + "/image.png"));
     QTRY_VERIFY(!s.preview()["loading"].toBool());
     QVERIFY(s.preview().contains("image"));
